@@ -245,21 +245,21 @@ let cachedPdfjs: typeof import('pdfjs-dist') | null = null;
 
 async function loadPdfJs() {
   if (cachedPdfjs) return cachedPdfjs;
-  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-    const mod = await import('pdfjs-dist');
-    if (!mod.GlobalWorkerOptions.workerSrc) {
-      mod.GlobalWorkerOptions.workerSrc = new URL(
-        'pdfjs-dist/build/pdf.worker.min.mjs',
-        import.meta.url
-      ).toString();
-    }
-    cachedPdfjs = mod;
-  } else {
-    // Node / Vitest environment (dynamic specifier excluded from browser Vite bundle)
-    const legacySpec = ['pdfjs-dist', 'legacy', 'build', 'pdf.mjs'].join('/');
-    const mod = (await import(/* @vite-ignore */ legacySpec)) as unknown as typeof import('pdfjs-dist');
-    cachedPdfjs = mod;
+  // Always use pdfjs-dist's official legacy build (includes core-js polyfills for
+  // Map.prototype.getOrInsertComputed, Promise.withResolvers, Uint8Array.toHex/toBase64, etc.)
+  // so Safari and non-ES2026 browsers work reliably on both main thread and worker.
+  const mod = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as typeof import('pdfjs-dist');
+  if (
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    !mod.GlobalWorkerOptions.workerSrc
+  ) {
+    mod.GlobalWorkerOptions.workerSrc = new URL(
+      'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+      import.meta.url
+    ).toString();
   }
+  cachedPdfjs = mod;
   return cachedPdfjs;
 }
 
