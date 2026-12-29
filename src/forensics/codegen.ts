@@ -152,8 +152,9 @@ export function generateMinimalPythonCode(analyzed: AnalyzedCurve[], pdfFilename
     const hit = item.bestHit!;
     const fit = item.fit!;
     const n = item.curve.gridLength;
+    const scaleNote = item.curve.yScale === 'log10' ? ' [log10->linear]' : '';
     const label = `${item.curve.label} (seed=${hit.seed})`;
-    lines.push(`# [${idx + 1}] ${item.curve.label} | ${GENERATOR_LABELS[hit.generator].name} | seed=${hit.seed}, offset=${hit.offset}, RMS=${fit.rmsNorm.toExponential(2)}`);
+    lines.push(`# [${idx + 1}] ${item.curve.label}${scaleNote} | ${GENERATOR_LABELS[hit.generator].name} | seed=${hit.seed}, offset=${hit.offset}, RMS=${fit.rmsNorm.toExponential(2)}`);
     lines.push(`t = np.arange(${n}, dtype=float)`);
     for (const nl of buildNoiseExpr(hit.generator, hit.seed, hit.offset, n)) {
       lines.push(nl);

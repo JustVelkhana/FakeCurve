@@ -9,6 +9,7 @@ export interface ScanOptions {
   mode: 'fast' | 'deep';
   generators: GeneratorId[];
   fftArbitraryOffset: boolean;
+  blindLogScan?: boolean;
 }
 
 export interface CrossCurveMatch {

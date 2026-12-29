@@ -233,4 +233,83 @@ describe('Full end-to-end forensic scan pipeline', () => {
       .sort();
     expect(hits).toEqual(['7@101:raw', '7@1212:raw', '7@1616:ma5']);
   }, 30000);
+
+  it('Log-scale y-axis E2E: automatically inverts ticked log10 plots and supports opt-in blindLogScan for tickless log plots', async () => {
+    const n = 150;
+    const z = generateStream('mt19937_randn', 43, n);
+    // True linear-space curve spanning ~3 decades (0.002 -> 0.8), plotted on a log10 axis [-3, 0]
+    const yLogMin = -3;
+    const yLogMax = 0;
+    const yNormOnLogAxis = new Float64Array(n);
+    for (let t = 0; t < n; t++) {
+      const yLin = 0.003 + 0.65 * Math.exp(-t / 22) + 0.0012 * z[t];
+      const clamped = Math.max(10 ** yLogMin, yLin);
+      yNormOnLogAxis[t] = (Math.log10(clamped) - yLogMin) / (yLogMax - yLogMin);
+    }
+
+    const buildLogPdf = (includeTicks: boolean): Uint8Array => {
+      const cmds: string[] = ['0 0 0 RG 1 w 60 100 360 200 re S', '0.9 0.3 0.1 RG'];
+      for (let t = 0; t < n; t++) {
+        const x = (60 + (t / (n - 1)) * 360).toFixed(3);
+        const y = (100 + yNormOnLogAxis[t] * 200).toFixed(3);
+        cmds.push(`${x} ${y} ${t === 0 ? 'm' : 'l'}`);
+      }
+      cmds.push('S');
+      if (includeTicks) {
+        const labels = ['1e-3', '1e-2', '1e-1', '1e0'];
+        cmds.push('BT /F1 8 Tf 0 0 0 rg');
+        labels.forEach((lbl, idx) => {
+          const y = (100 + (idx / 3) * 200 - 2.8).toFixed(2);
+          cmds.push(`1 0 0 1 32 ${y} Tm (${lbl}) Tj`);
+        });
+        cmds.push('ET');
+      }
+      const stream = cmds.join('\n');
+      const objs = [
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 480 360] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj',
+        `4 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+        '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj',
+      ];
+      let pdf = '%PDF-1.4\n';
+      const offsets: number[] = [0];
+      for (const o of objs) {
+        offsets.push(pdf.length);
+        pdf += o + '\n';
+      }
+      const xrefPos = pdf.length;
+      pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i < offsets.length; i++) {
+        pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+      return new TextEncoder().encode(pdf);
+    };
+
+    // Case A: Automatic detection & inversion from log10 text ticks (blindLogScan=false!)
+    const autoReport = await runForensicScan(buildLogPdf(true), 'log_ticked.pdf', {
+      mode: 'fast',
+      generators: ['mt19937_randn'],
+      fftArbitraryOffset: false,
+    });
+    expect(autoReport.curves.length).toBe(1);
+    expect(autoReport.curves[0].curve.yScale).toBe('log10');
+    expect(autoReport.curves[0].verdict).toBe('confirmed_synthetic');
+    expect(autoReport.curves[0].bestHit!.seed).toBe(43);
+    expect(autoReport.curves[0].fit!.rmsNorm).toBeLessThan(1e-4);
+
+    // Case B: Opt-in blindLogScan for tickless log-scale plot (outlined/PPT ticks)
+    // Use 4 decades so uninverted log curve is severely nonlinear (exp(-t/22) on log scale is linear,
+    // while noise 0.0012*z / y(t) varies by 200x across the x-axis!).
+    const blindReport = await runForensicScan(buildLogPdf(false), 'log_tickless.pdf', {
+      mode: 'fast',
+      generators: ['mt19937_randn'],
+      fftArbitraryOffset: false,
+      blindLogScan: true,
+    });
+    expect(blindReport.curves.length).toBe(1);
+    expect(blindReport.curves[0].verdict).not.toBe('no_hit');
+    expect(blindReport.curves[0].bestHit!.seed).toBe(43);
+  }, 30000);
 });

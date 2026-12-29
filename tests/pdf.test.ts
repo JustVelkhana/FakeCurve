@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { extractPdfCurves } from '../src/pdf/extractor.ts';
+import { calibrateAxesFromText, invertLog10Norm } from '../src/pdf/axisDetector.ts';
 import { resampleToUniformGrid } from '../src/pdf/gridResampler.ts';
 
 const SYNTH_PDF = path.resolve('tests/fixtures/synthetic_paper.pdf');
@@ -104,6 +105,42 @@ describe('PDF.js vector curve extractor, axis detector & grid resampler', () => 
       '%%EOF',
     ].join('\n');
     await expect(extractPdfCurves(new TextEncoder().encode(encPdfStr))).rejects.toThrow(/PDF|password|encrypt/i);
+  });
+
+  it('calibrateAxesFromText detects log10 y-axis from scientific ticks and split Matplotlib 10^-k superscripts', () => {
+    const box = { x0: 60, y0: 100, x1: 360, y1: 300, widthPt: 300, heightPt: 200 };
+    // Split Matplotlib/LaTeX ticks: "10" + superscript "-3", "-2", "-1", "0" at y = 100, 166.67, 233.33, 300
+    const splitTokens = [-3, -2, -1, 0].flatMap((exp, idx) => {
+      const y = 100 + (idx / 3) * 200 - 3;
+      return [
+        { str: '10', x: 34, y, width: 11, height: 8 },
+        { str: exp < 0 ? `\u2212${Math.abs(exp)}` : `${exp}`, x: 45, y: y + 3.5, width: 7, height: 5.5 },
+      ];
+    });
+    const calSplit = calibrateAxesFromText(box, splitTokens);
+    expect(calSplit).toBeDefined();
+    expect(calSplit!.yScale).toBe('log10');
+    expect(calSplit!.yLogMin).toBeCloseTo(-3, 1);
+    expect(calSplit!.yLogMax).toBeCloseTo(0, 1);
+
+    // Standard linear ticks [0.0, 0.25, 0.5, 0.75, 1.0] must remain linear
+    const linTokens = [0, 0.25, 0.5, 0.75, 1].map((v, idx) => ({
+      str: v.toFixed(2),
+      x: 34,
+      y: 100 + (idx / 4) * 200 - 3,
+      width: 18,
+      height: 8,
+    }));
+    const calLin = calibrateAxesFromText(box, linTokens);
+    expect(calLin).toBeDefined();
+    expect(calLin!.yScale).toBe('linear');
+
+    // invertLog10Norm recovers linear values cleanly
+    const logVals = new Float64Array([0, 0.5, 1]);
+    const inv = invertLog10Norm(logVals, -3, 0);
+    expect(inv[0]).toBeCloseTo(0, 6);
+    expect(inv[2]).toBeCloseTo(1, 6);
+    expect(inv[1]).toBeCloseTo((10 ** -1.5 - 10 ** -3) / (1 - 10 ** -3), 6);
   });
 
   it.skipIf(!fs.existsSync(REAL_SAGA_PDF))(

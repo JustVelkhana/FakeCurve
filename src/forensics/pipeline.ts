@@ -1,4 +1,5 @@
 import { extractPdfCurves } from '../pdf/extractor.ts';
+import { invertLog10Norm } from '../pdf/axisDetector.ts';
 import { buildSeedList } from '../prng/index.ts';
 import { fitFormulaForHit } from './formulaFitter.ts';
 import { detectCrossCurveReuse } from './crossCurve.ts';
@@ -211,6 +212,86 @@ export async function runForensicScan(
       }
     }
     emit('verifying', 94, 'stage_verifying');
+  }
+
+  // Stage 3c: Opt-in Blind Log-Axis Scan for tickless plots (only when options.blindLogScan is enabled)
+  if (options.blindLogScan && !signal?.aborted) {
+    const blindIndices = analyzed
+      .map((item, idx) =>
+        item.verdict === 'no_hit' &&
+        item.curve.nVerts >= 25 &&
+        item.curve.yScale !== 'log10' &&
+        !item.curve.calibratedAxes
+          ? idx
+          : -1
+      )
+      .filter((idx) => idx >= 0);
+
+    if (blindIndices.length > 0) {
+      const blindDecades = [2, 4, 6];
+      const blindPayloads: Array<{
+        id: string;
+        origIdx: number;
+        decades: number;
+        yNorm: Float64Array;
+        presentMask: Uint8Array;
+      }> = [];
+      for (const idx of blindIndices) {
+        const c = analyzed[idx].curve;
+        for (const dec of blindDecades) {
+          blindPayloads.push({
+            id: `${c.id}__log${dec}`,
+            origIdx: idx,
+            decades: dec,
+            yNorm: invertLog10Norm(c.yNorm, 0, dec),
+            presentMask: c.presentMask,
+          });
+        }
+      }
+
+      const blindRes = await runSeedScanPool(
+        blindPayloads.map((p) => ({ id: p.id, yNorm: p.yNorm, presentMask: p.presentMask })),
+        seeds,
+        options.generators,
+        { fftArbitraryOffset: options.fftArbitraryOffset },
+        undefined,
+        signal
+      );
+
+      for (const idx of blindIndices) {
+        if (signal?.aborted) throw new DOMException('Scan cancelled', 'AbortError');
+        const c = analyzed[idx].curve;
+        // Sum trials across linear scan + all 3 blind log spans for strict Bonferroni honesty
+        let extraTrials = 0;
+        for (const dec of blindDecades) {
+          extraTrials += blindRes.trialsByCurve[`${c.id}__log${dec}`] ?? 0;
+        }
+        const totalTrials = (scanRes.trialsByCurve[c.id] ?? 1) + extraTrials;
+
+        let bestLogAnalyzed: AnalyzedCurve | null = null;
+        for (const dec of blindDecades) {
+          const pid = `${c.id}__log${dec}`;
+          const hits = blindRes.hitsByCurve[pid] ?? [];
+          if (hits.length === 0) continue;
+          const payload = blindPayloads.find((p) => p.id === pid)!;
+          const logCurve = { ...c, yNorm: payload.yNorm, yScale: 'log10' as const, logDecades: dec };
+          const res = await verifyCurveCandidates(logCurve, hits, totalTrials);
+          if (
+            res.verdict !== 'no_hit' &&
+            (!bestLogAnalyzed ||
+              rankVerdict(res.verdict) > rankVerdict(bestLogAnalyzed.verdict) ||
+              (rankVerdict(res.verdict) === rankVerdict(bestLogAnalyzed.verdict) &&
+                Math.abs(res.fit?.rDetrend ?? 0) > Math.abs(bestLogAnalyzed.fit?.rDetrend ?? 0)))
+          ) {
+            bestLogAnalyzed = res;
+          }
+          if (bestLogAnalyzed?.verdict === 'confirmed_synthetic') break;
+        }
+        if (bestLogAnalyzed) {
+          analyzed[idx] = bestLogAnalyzed;
+        }
+      }
+    }
   }
 
   // Stage 4: Cross-curve copy-paste / shift / affine reuse detection (94% -> 100%)

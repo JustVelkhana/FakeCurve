@@ -109,11 +109,134 @@ export function detectAxisBoxForCurve(
   };
 }
 
+const SUPERSCRIPT_MAP: Record<string, string> = {
+  '\u2070': '0',
+  '\u00b9': '1',
+  '\u00b2': '2',
+  '\u00b3': '3',
+  '\u2074': '4',
+  '\u2075': '5',
+  '\u2076': '6',
+  '\u2077': '7',
+  '\u2078': '8',
+  '\u2079': '9',
+  '\u207b': '-',
+  '\u207a': '+',
+};
+
 function parseNumericTick(str: string): number | null {
   const cleaned = str.trim().replace(/\u2212/g, '-'); // Unicode minus
+  // Power-of-10 caret or Unicode superscript notation: 10^-3, 10^{-3}, 10⁻³
+  const caretMatch = /^10\^\{?([+-]?\d+)\}?$/.exec(cleaned);
+  if (caretMatch) {
+    const exp = Number(caretMatch[1]);
+    return Number.isFinite(exp) && Math.abs(exp) <= 30 ? 10 ** exp : null;
+  }
+  if (cleaned.startsWith('10') && cleaned.length > 2) {
+    const rest = cleaned.slice(2);
+    let mapped = '';
+    let allSup = true;
+    for (const ch of rest) {
+      if (ch in SUPERSCRIPT_MAP) mapped += SUPERSCRIPT_MAP[ch];
+      else { allSup = false; break; }
+    }
+    if (allSup && /^[+-]?\d+$/.test(mapped)) {
+      const exp = Number(mapped);
+      return Number.isFinite(exp) && Math.abs(exp) <= 30 ? 10 ** exp : null;
+    }
+  }
   if (!/^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?$/.test(cleaned)) return null;
   const val = Number(cleaned);
   return Number.isFinite(val) ? val : null;
+}
+
+/**
+ * Merge Matplotlib / LaTeX split power-of-10 tick labels where "10" and its elevated
+ * superscript exponent (e.g. "-3" or "−2") appear as separate adjacent TextTokens.
+ */
+function mergePowerOfTenTokens(tokens: TextToken[]): TextToken[] {
+  const consumed = new Set<number>();
+  const out: TextToken[] = [];
+
+  for (let i = 0; i < tokens.length; i++) {
+    if (consumed.has(i)) continue;
+    const base = tokens[i];
+    if (base.str.trim() === '10') {
+      // Look for an adjacent smaller/elevated integer exponent token immediately to the right
+      let bestJ = -1;
+      let bestDist = Infinity;
+      const baseRight = base.x + base.width;
+      for (let j = 0; j < tokens.length; j++) {
+        if (j === i || consumed.has(j)) continue;
+        const cand = tokens[j];
+        const cleanedExp = cand.str.trim().replace(/\u2212/g, '-');
+        if (!/^[+-]?\d{1,2}$/.test(cleanedExp)) continue;
+        const dx = cand.x - baseRight;
+        const dy = cand.y - base.y;
+        if (
+          dx >= -2.5 &&
+          dx <= Math.max(10, base.height * 1.4) &&
+          dy >= base.height * 0.12 &&
+          dy <= base.height * 1.15 &&
+          cand.height <= base.height * 0.95
+        ) {
+          const dist = Math.hypot(dx, dy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestJ = j;
+          }
+        }
+      }
+      if (bestJ >= 0) {
+        const expTok = tokens[bestJ];
+        const expStr = expTok.str.trim().replace(/\u2212/g, '-');
+        consumed.add(i);
+        consumed.add(bestJ);
+        out.push({
+          str: `10^${expStr}`,
+          x: base.x,
+          y: base.y,
+          width: expTok.x + expTok.width - base.x,
+          height: base.height,
+        });
+        continue;
+      }
+    }
+    out.push(base);
+  }
+  return out;
+}
+
+/**
+ * Invert a log10-axis normalized curve yLogNorm in [0, 1] back into linear data space
+ * normalized to [0, 1] (preserving exact affine proportionality to true linear data).
+ */
+export function invertLog10Norm(
+  yLogNorm: Float64Array,
+  yLogMin: number,
+  yLogMax: number
+): Float64Array {
+  const n = yLogNorm.length;
+  const span = yLogMax - yLogMin;
+  const raw = new Float64Array(n);
+  let vMin = Infinity;
+  let vMax = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const exp = Math.max(-30, Math.min(30, yLogMin + yLogNorm[i] * span));
+    const v = 10 ** exp;
+    raw[i] = v;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+  const range = vMax - vMin;
+  if (!Number.isFinite(range) || range < 1e-30) {
+    return new Float64Array(yLogNorm);
+  }
+  const out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = (raw[i] - vMin) / range;
+  }
+  return out;
 }
 
 function fitLinearTicks(
@@ -162,9 +285,40 @@ function fitLinearTicks(
   return { slope, intercept, r2 };
 }
 
+interface YAxisFit {
+  scale: 'linear' | 'log10';
+  slope: number;
+  intercept: number;
+  r2: number;
+}
+
+function fitYAxisScale(pairs: Array<{ coord: number; val: number }>): YAxisFit | null {
+  const lin = fitLinearTicks(pairs);
+  const posPairs = pairs.filter((p) => p.val > 0);
+  if (posPairs.length >= 3) {
+    const logPairs = posPairs.map((p) => ({ coord: p.coord, val: Math.log10(p.val) }));
+    const logVals = logPairs.map((p) => p.val);
+    const decadeSpan = Math.max(...logVals) - Math.min(...logVals);
+    const logFit = fitLinearTicks(logPairs);
+    if (
+      logFit &&
+      logFit.r2 > 0.999 &&
+      logFit.slope > 0 &&
+      decadeSpan >= 1.5 &&
+      (!lin || lin.r2 < 0.99)
+    ) {
+      return { scale: 'log10', slope: logFit.slope, intercept: logFit.intercept, r2: logFit.r2 };
+    }
+  }
+  if (lin && lin.r2 > 0.999 && lin.slope > 0) {
+    return { scale: 'linear', slope: lin.slope, intercept: lin.intercept, r2: lin.r2 };
+  }
+  return null;
+}
+
 /**
- * Opportunistic linear tick-label calibration from PDF.js text tokens near the axis box.
- * Returns calibrated (xMin, xMax, yMin, yMax) only when a crisp linear fit (R^2 > 0.999) is found.
+ * Opportunistic linear or log10 tick-label calibration from PDF.js text tokens near the axis box.
+ * Automatically merges split Matplotlib/LaTeX power-of-10 superscript tokens (e.g. "10" + "-3").
  */
 export function calibrateAxesFromText(
   box: AxisBoxPt,
@@ -172,22 +326,23 @@ export function calibrateAxesFromText(
 ): CalibratedAxes | undefined {
   if (tokens.length === 0) return undefined;
 
+  const mergedTokens = mergePowerOfTenTokens(tokens);
   const yLeftPairs: Array<{ coord: number; val: number }> = [];
   const yRightPairs: Array<{ coord: number; val: number }> = [];
   const xBotPairs: Array<{ coord: number; val: number }> = [];
 
-  for (const tk of tokens) {
+  for (const tk of mergedTokens) {
     const val = parseNumericTick(tk.str);
     if (val === null) continue;
     const tcx = tk.x + tk.width * 0.5;
     const tcy = tk.y + tk.height * 0.36;
 
-    // Left y-ticks (strictly to the left of the left spine, aligned with [y0, y1])
-    if (tcx >= box.x0 - 28 && tcx <= box.x0 - 1.5 && tcy >= box.y0 - 3 && tcy <= box.y1 + 3) {
+    // Left y-ticks (strictly to the left of the left spine, widened to 42pt for 1e-04 / 10^-3)
+    if (tcx >= box.x0 - 42 && tcx <= box.x0 - 1.5 && tcy >= box.y0 - 4 && tcy <= box.y1 + 4) {
       yLeftPairs.push({ coord: tcy, val });
     }
     // Right y-ticks (strictly to the right of the right spine)
-    if (tcx >= box.x1 + 1.5 && tcx <= box.x1 + 28 && tcy >= box.y0 - 3 && tcy <= box.y1 + 3) {
+    if (tcx >= box.x1 + 1.5 && tcx <= box.x1 + 42 && tcy >= box.y0 - 4 && tcy <= box.y1 + 4) {
       yRightPairs.push({ coord: tcy, val });
     }
     // Bottom x-ticks (below the bottom spine)
@@ -196,24 +351,30 @@ export function calibrateAxesFromText(
     }
   }
 
-  const yFitLeft = fitLinearTicks(yLeftPairs);
-  const yFitRight = fitLinearTicks(yRightPairs);
-  // Prefer right-axis fit if available (dual-axis plots often put metric on right) or higher R^2
-  const yFit =
-    yFitRight && yFitRight.r2 > 0.999 && yFitRight.slope > 0
-      ? yFitRight
-      : yFitLeft && yFitLeft.r2 > 0.999 && yFitLeft.slope > 0
-        ? yFitLeft
-        : null;
-
+  const yFitLeft = fitYAxisScale(yLeftPairs);
+  const yFitRight = fitYAxisScale(yRightPairs);
+  const yFit = yFitRight ?? yFitLeft;
   if (!yFit) return undefined;
-
-  const yMin = yFit.slope * box.y0 + yFit.intercept;
-  const yMax = yFit.slope * box.y1 + yFit.intercept;
 
   const xFit = fitLinearTicks(xBotPairs);
   const xMin = xFit && xFit.r2 > 0.998 && xFit.slope > 0 ? xFit.slope * box.x0 + xFit.intercept : 0;
   const xMax = xFit && xFit.r2 > 0.998 && xFit.slope > 0 ? xFit.slope * box.x1 + xFit.intercept : 1;
 
-  return { xMin, xMax, yMin, yMax };
+  if (yFit.scale === 'log10') {
+    const yLogMin = yFit.slope * box.y0 + yFit.intercept;
+    const yLogMax = yFit.slope * box.y1 + yFit.intercept;
+    return {
+      xMin,
+      xMax,
+      yMin: 10 ** Math.max(-30, Math.min(30, yLogMin)),
+      yMax: 10 ** Math.max(-30, Math.min(30, yLogMax)),
+      yScale: 'log10',
+      yLogMin,
+      yLogMax,
+    };
+  }
+
+  const yMin = yFit.slope * box.y0 + yFit.intercept;
+  const yMax = yFit.slope * box.y1 + yFit.intercept;
+  return { xMin, xMax, yMin, yMax, yScale: 'linear' };
 }

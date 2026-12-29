@@ -2,6 +2,7 @@ import {
   calibrateAxesFromText,
   collectAxisLines,
   detectAxisBoxForCurve,
+  invertLog10Norm,
 } from './axisDetector.ts';
 import { resampleToUniformGrid } from './gridResampler.ts';
 import type {
@@ -477,6 +478,19 @@ export async function extractPdfCurves(
           const axisBox = detectAxisBoxForCurve(raw, axisLines);
           const resampled = resampleToUniformGrid(raw.points, axisBox.y0, axisBox.y1);
           const calibrated = calibrateAxesFromText(axisBox, textTokens);
+          let yNorm = resampled.yNorm;
+          let yScale: 'linear' | 'log10' = 'linear';
+          let logDecades: number | undefined;
+          if (
+            calibrated?.yScale === 'log10' &&
+            calibrated.yLogMin !== undefined &&
+            calibrated.yLogMax !== undefined &&
+            calibrated.yLogMax > calibrated.yLogMin
+          ) {
+            yNorm = invertLog10Norm(resampled.yNorm, calibrated.yLogMin, calibrated.yLogMax);
+            yScale = 'log10';
+            logDecades = calibrated.yLogMax - calibrated.yLogMin;
+          }
           curves.push({
             id: `p${pageNo}_c${idx + 1}`,
             page: pageNo,
@@ -488,10 +502,12 @@ export async function extractPdfCurves(
             nVerts: raw.points.length,
             gridLength: resampled.gridLength,
             gridError: resampled.gridError,
-            yNorm: resampled.yNorm,
+            yNorm,
             presentMask: resampled.presentMask,
             axisBoxPt: axisBox,
             calibratedAxes: calibrated,
+            yScale,
+            logDecades,
           });
         }
 

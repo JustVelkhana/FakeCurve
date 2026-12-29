@@ -14,7 +14,7 @@
 > **Important**: **FakeCurve** is an automated statistical and vector-geometry screening tool intended solely for research integrity exploration and reproducibility verification.
 >
 > - **A positive match does NOT by itself establish academic misconduct.** Curves matching a standard PRNG seed or another figure in the same document may arise from disclosed synthetic simulations, toy benchmarks, or leftover draft placeholders.
-> - **No hit does NOT certify data authenticity.** v1 analyzes vector paths only; it does not trace raster bitmaps (PNG/JPEG), invert log-scale axes, or exhaustively search arbitrary 32-bit seeds or undocumented nonlinear transformations.
+> - **No hit does NOT certify data authenticity.** v1 analyzes vector paths only; it does not trace raster bitmaps (PNG/JPEG) or exhaustively search arbitrary 32-bit seeds or undocumented nonlinear transformations.
 > - Always interpret findings alongside the paper's text, methodology, and original experimental logs before drawing conclusions or making public claims.
 
 ---
@@ -22,7 +22,7 @@
 ## Features
 
 - **One-Click Local Scanning**: Drop any academic PDF into the page and click **Scan PDF** — runs in parallel across browser Web Workers with live progress and instant cancellation.
-- **Robust Vector Extraction**: Traverses `PDF.js` operator lists including PowerPoint-exported nested Form XObjects, CTM transform stacks, and Matplotlib `path.simplify` collinear gaps.
+- **Robust Vector Extraction & Log-Axis Inversion**: Traverses `PDF.js` operator lists including PowerPoint-exported nested Form XObjects, CTM transform stacks, and Matplotlib `path.simplify` collinear gaps; automatically detects and inverts ticked `log10` y-axes (including scientific notation `1e-3` and split superscripts `10⁻³`), with an opt-in blind log-axis scan (2/4/6 decades) for tickless plots.
 - **Bit-Exact Python/NumPy PRNG Engines** (cross-verified against real Python `numpy` + `random` to `< 1e-14`):
   - NumPy legacy `MT19937`: `np.random.seed(s)` → `randn()` / `rand()`
   - NumPy modern `PCG64`: `np.random.default_rng(s)` → `standard_normal()` / `random()`
@@ -55,7 +55,6 @@ Inspired by the curve-forensics methodology introduced in [ETH Zürich SRI Lab �
 ## Known Limitations (v1)
 
 - **Vector figures only**: Embedded raster images (PNG/JPEG) are not pixel-traced; pages containing raster images display an explicit notice.
-- **Linear axes assumed**: Log-scale y-axes are not inverted in v1.
 - **Seed search budget**: Default Fast Mode scans seeds `0..2000` plus common seeds (`1990..2035`, `3407`, `4242`, `12345`, `123456`, `1337`, `9999`, etc.); Deep Mode extends to `0..10000`.
 
 ---

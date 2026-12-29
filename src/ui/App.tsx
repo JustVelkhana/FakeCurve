@@ -57,6 +57,7 @@ export function App({ runScan = runForensicScan }: AppProps) {
   const [pagesInput, setPagesInput] = useState('');
   const [mode, setMode] = useState<'fast' | 'deep'>('fast');
   const [fftArbitraryOffset, setFftArbitraryOffset] = useState(false);
+  const [blindLogScan, setBlindLogScan] = useState(false);
   const [generators, setGenerators] = useState<GeneratorId[]>([...ALL_GENERATORS]);
 
   // Runtime state
@@ -136,6 +137,7 @@ export function App({ runScan = runForensicScan }: AppProps) {
       mode,
       generators,
       fftArbitraryOffset,
+      blindLogScan,
     };
 
     try {
@@ -359,8 +361,8 @@ export function App({ runScan = runForensicScan }: AppProps) {
                   </div>
                 </div>
 
-                <div className="sm:col-span-2">
-                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                <div className="sm:col-span-2 space-y-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={fftArbitraryOffset}
@@ -368,6 +370,15 @@ export function App({ runScan = runForensicScan }: AppProps) {
                       className="rounded border-slate-300"
                     />
                     <span>{t.fftLabel}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={blindLogScan}
+                      onChange={(e) => setBlindLogScan(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>{t.blindLogLabel}</span>
                   </label>
                 </div>
 

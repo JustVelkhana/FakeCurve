@@ -12,6 +12,9 @@ export interface CalibratedAxes {
   xMax: number;
   yMin: number;
   yMax: number;
+  yScale: 'linear' | 'log10';
+  yLogMin?: number;
+  yLogMax?: number;
 }
 
 export interface ExtractedCurve {
@@ -29,6 +32,8 @@ export interface ExtractedCurve {
   presentMask: Uint8Array;
   axisBoxPt: AxisBoxPt;
   calibratedAxes?: CalibratedAxes;
+  yScale?: 'linear' | 'log10';
+  logDecades?: number;
 }
 
 export interface PdfExtractionResult {

@@ -16,6 +16,7 @@ export interface UiStrings {
   modeFast: string;
   modeDeep: string;
   fftLabel: string;
+  blindLogLabel: string;
   generatorsLabel: string;
   stageExtracting: string;
   stageScanning: string;
@@ -78,6 +79,7 @@ export const STRINGS: Record<Lang, UiStrings> = {
     modeFast: '快速（种子 0–2000，推荐）',
     modeDeep: '深度（种子 0–10000，5000 对照）',
     fftLabel: '启用任意偏移 FFT 扫描（更慢，可抓非对齐流片段）',
+    blindLogLabel: '盲扫无刻度对数纵轴（尝试 2/4/6 数量级反演；带文本刻度对数轴已自动反演）',
     generatorsLabel: '检测的伪随机数生成器',
     stageExtracting: '提取 PDF 矢量曲线与坐标轴…',
     stageScanning: '并发扫描 PRNG 随机种子…',
@@ -140,6 +142,7 @@ export const STRINGS: Record<Lang, UiStrings> = {
     modeFast: 'Fast (seeds 0–2000, default)',
     modeDeep: 'Deep (seeds 0–10000, 5000 controls)',
     fftLabel: 'Enable arbitrary-offset FFT scan (slower, catches unaligned slices)',
+    blindLogLabel: 'Blind log-axis scan for tickless plots (2/4/6 decades; ticked log axes invert automatically)',
     generatorsLabel: 'PRNG generators to scan',
     stageExtracting: 'Extracting PDF vector curves & axes…',
     stageScanning: 'Scanning PRNG seeds in parallel…',

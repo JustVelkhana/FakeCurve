@@ -125,6 +125,11 @@ export function CurveCard({ item, t }: CurveCardProps) {
           <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${badgeClass}`}>
             {isConfirmed ? t.badgeConfirmed : t.badgeSuspicious}
           </span>
+          {curve.yScale === 'log10' && (
+            <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 font-mono text-[10px] font-medium text-sky-800">
+              log10{curve.logDecades ? ` · ${curve.logDecades.toFixed(1)}dec` : ''}
+            </span>
+          )}
         </div>
 
         <div className="text-xs font-mono text-slate-600">
