@@ -22,7 +22,7 @@
 ## 核心功能
 
 - **极简一键本地扫描**：拖拽或选择 PDF 点击「开始扫描」，浏览器多线程 Web Worker 并发计算，支持实时进度条与随时取消。
-- **高鲁棒矢量提取与对数轴反演**：完整解析 `PDF.js` 绘图指令栈，兼容 Matplotlib / LaTeX / Illustrator 以及 PowerPoint 导出的嵌套 Form XObject、CTM 变换栈与共线简化（`path.simplify`）缺口重建；自动识别带文本刻度的对数纵轴（含 `1e-3` 及拆分为上下标的 `10⁻³`）并反演回线性空间，同时在高级选项支持无刻度对数纵轴盲扫（2/4/6 数量级）。
+- **高鲁棒矢量提取与对数轴反演**：完整解析 `PDF.js` 绘图指令栈，兼容 Matplotlib / LaTeX / TikZ / Plotly / R / Illustrator 以及 PowerPoint 导出的嵌套 Form XObject、CTM 变换栈、共线简化（`path.simplify`）缺口重建、多段虚线/逐段 2 点线段拼接、填充型虚线与细轮廓条带曲线（同时自动排除宽阴影 `±SD` 带）；自动识别带文本刻度的对数纵轴（含 `1e-3` 及拆分为上下标的 `10⁻³`）并反演回线性空间，同时在高级选项支持无刻度对数纵轴盲扫（2/4/6 数量级）。
 - **位精确 Python / NumPy 伪随机数引擎**（与真实 Python `numpy` + `random` 输出自动化校验误差 `< 1e-14`）：
   - NumPy 旧版 `MT19937`：`np.random.seed(s)` → `randn()` / `rand()`
   - NumPy 新版 `PCG64`：`np.random.default_rng(s)` → `standard_normal()` / `random()`

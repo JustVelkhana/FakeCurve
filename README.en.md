@@ -22,7 +22,7 @@
 ## Features
 
 - **One-Click Local Scanning**: Drop any academic PDF into the page and click **Scan PDF** — runs in parallel across browser Web Workers with live progress and instant cancellation.
-- **Robust Vector Extraction & Log-Axis Inversion**: Traverses `PDF.js` operator lists including PowerPoint-exported nested Form XObjects, CTM transform stacks, and Matplotlib `path.simplify` collinear gaps; automatically detects and inverts ticked `log10` y-axes (including scientific notation `1e-3` and split superscripts `10⁻³`), with an opt-in blind log-axis scan (2/4/6 decades) for tickless plots.
+- **Robust Vector Extraction & Log-Axis Inversion**: Traverses `PDF.js` operator lists including Matplotlib / LaTeX / TikZ / Plotly / R / Illustrator / PowerPoint nested Form XObjects, CTM stacks, `path.simplify` collinear gaps, multi-subpath dashed/clipped strokes, segment-by-segment lines, filled-dash curves, and thin outlined-stroke ribbons (while excluding wide `±SD` shaded bands); automatically detects and inverts ticked `log10` y-axes (including scientific notation `1e-3` and split superscripts `10⁻³`), with an opt-in blind log-axis scan (2/4/6 decades) for tickless plots.
 - **Bit-Exact Python/NumPy PRNG Engines** (cross-verified against real Python `numpy` + `random` to `< 1e-14`):
   - NumPy legacy `MT19937`: `np.random.seed(s)` → `randn()` / `rand()`
   - NumPy modern `PCG64`: `np.random.default_rng(s)` → `standard_normal()` / `random()`

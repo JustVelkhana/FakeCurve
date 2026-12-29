@@ -143,17 +143,137 @@ describe('PDF.js vector curve extractor, axis detector & grid resampler', () => 
     expect(inv[1]).toBeCloseTo((10 ** -1.5 - 10 ** -3) / (1 - 10 ** -3), 6);
   });
 
+  it('Class-A extraction: stitches multi-move dashed strokes, consecutive 2-point segments, filled dashes, thin filled stroke ribbons (excluding wide ±SD bands), and preserves distinct curves sharing bbox', async () => {
+    const buildPdf = (cmds: string[]): Uint8Array => {
+      const stream = cmds.join('\n');
+      const objs = [
+        '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+        '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+        '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R >> endobj',
+        `4 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+      ];
+      let pdf = '%PDF-1.4\n';
+      const offsets: number[] = [0];
+      for (const o of objs) {
+        offsets.push(pdf.length);
+        pdf += o + '\n';
+      }
+      const xrefPos = pdf.length;
+      pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i < offsets.length; i++) {
+        pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+      }
+      pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+      return new TextEncoder().encode(pdf);
+    };
+
+    const cmds: string[] = [];
+    // Subplot 1 [50..250, 600..700]: A1 - Two distinct curves with identical nVerts=40 & identical outer bbox!
+    cmds.push('0 0 0 RG 1 w 50 600 200 100 re S');
+    cmds.push('0.8 0.1 0.1 RG');
+    for (let i = 0; i < 40; i++) {
+      const x = 50 + (i / 39) * 200;
+      const y = i === 0 ? 610 : i === 39 ? 690 : 610 + 80 * Math.pow(i / 39, 0.5);
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} ${i === 0 ? 'm' : 'l'}`);
+    }
+    cmds.push('S');
+    cmds.push('0.1 0.2 0.8 RG');
+    for (let i = 0; i < 40; i++) {
+      const x = 50 + (i / 39) * 200;
+      const y = i === 0 ? 610 : i === 39 ? 690 : 610 + 80 * Math.pow(i / 39, 2.0);
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} ${i === 0 ? 'm' : 'l'}`);
+    }
+    cmds.push('S');
+
+    // Subplot 2 [320..520, 600..700]: A2 - Single stroke op with 40 moveTo+lineTo dashes
+    cmds.push('0 0 0 RG 1 w 320 600 200 100 re S');
+    cmds.push('0.1 0.6 0.2 RG');
+    for (let i = 0; i < 40; i++) {
+      const x0 = 320 + (i / 40) * 195;
+      const x1 = x0 + 2.5;
+      const y0 = 620 + 60 * Math.exp(-i / 12);
+      const y1 = 620 + 60 * Math.exp(-(i + 0.5) / 12);
+      cmds.push(`${x0.toFixed(2)} ${y0.toFixed(2)} m ${x1.toFixed(2)} ${y1.toFixed(2)} l`);
+    }
+    cmds.push('S');
+
+    // Subplot 3 [50..250, 420..520]: A3 - 45 consecutive individual 2-point stroke ops (Plotly/TikZ style)
+    cmds.push('0 0 0 RG 1 w 50 420 200 100 re S');
+    cmds.push('0.6 0.2 0.8 RG');
+    for (let i = 0; i < 45; i++) {
+      const x0 = 50 + (i / 45) * 200;
+      const x1 = 50 + ((i + 1) / 45) * 200;
+      const y0 = 435 + 65 * Math.exp(-i / 15);
+      const y1 = 435 + 65 * Math.exp(-(i + 1) / 15);
+      cmds.push(`${x0.toFixed(2)} ${y0.toFixed(2)} m ${x1.toFixed(2)} ${y1.toFixed(2)} l S`);
+    }
+
+    // Subplot 4 [320..520, 420..520]: A4a - Single fill op with 45 tiny dash rectangles (SAGA PPT style)
+    cmds.push('0 0 0 RG 1 w 320 420 200 100 re S');
+    cmds.push('0.94 0.42 0.14 rg');
+    for (let i = 0; i < 45; i++) {
+      const cx = 322 + (i / 44) * 194;
+      const cy = 435 + 65 * Math.exp(-i / 14);
+      cmds.push(`${(cx - 0.3).toFixed(2)} ${(cy - 0.3).toFixed(2)} 0.6 0.6 re`);
+    }
+    cmds.push('f');
+
+    // Subplot 5 [50..250, 240..340]: A4b - Thin filled stroke ribbon (1.2pt thick -> MUST extract) + wide ±SD band (26pt thick -> MUST ignore)
+    cmds.push('0 0 0 RG 1 w 50 240 200 100 re S');
+    // Thin outlined stroke ribbon (thickness 1.2pt)
+    cmds.push('0.1 0.5 0.6 rg');
+    for (let i = 0; i < 40; i++) {
+      const x = 50 + (i / 39) * 200;
+      const y = 260 + 55 * Math.exp(-i / 14) + 0.6;
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} ${i === 0 ? 'm' : 'l'}`);
+    }
+    for (let i = 39; i >= 0; i--) {
+      const x = 50 + (i / 39) * 200;
+      const y = 260 + 55 * Math.exp(-i / 14) - 0.6;
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} l`);
+    }
+    cmds.push('h f');
+    // Wide ±SD shaded polygon (thickness 26pt -> NOT a curve!)
+    cmds.push('0.8 0.8 0.95 rg');
+    for (let i = 0; i < 40; i++) {
+      const x = 50 + (i / 39) * 200;
+      const y = 280 + 25 * Math.exp(-i / 14) + 13;
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} ${i === 0 ? 'm' : 'l'}`);
+    }
+    for (let i = 39; i >= 0; i--) {
+      const x = 50 + (i / 39) * 200;
+      const y = 280 + 25 * Math.exp(-i / 14) - 13;
+      cmds.push(`${x.toFixed(2)} ${y.toFixed(2)} l`);
+    }
+    cmds.push('h f');
+
+    const res = await extractPdfCurves(buildPdf(cmds));
+    // Expected: 2 (A1) + 1 (A2) + 1 (A3) + 1 (A4a) + 1 (A4b thin ribbon, NOT wide band) = 6 curves!
+    expect(res.curves.length).toBe(6);
+    const hexes = res.curves.map((c) => c.strokeHex).sort();
+    expect(hexes).toContain('#cc1a1a'); // A1 red
+    expect(hexes).toContain('#1a33cc'); // A1 blue
+    expect(hexes).toContain('#1a9933'); // A2 dashed green
+    expect(hexes).toContain('#9933cc'); // A3 stitched purple
+    expect(hexes).toContain('#f06b24'); // A4a filled dash orange
+    expect(hexes).toContain('#1a8099'); // A4b thin ribbon teal
+    expect(hexes).not.toContain('#ccccf2'); // wide ±SD shaded band must NOT be extracted
+  });
+
   it.skipIf(!fs.existsSync(REAL_SAGA_PDF))(
-    'local real-PDF check: extracts all 12 solid SAGA SAD curves from SAGA_ Charles_Ling.pdf pp. 21-22',
+    'local real-PDF check: extracts all 12 solid SAGA SAD + 12 dashed SAGA MAD curves from SAGA_ Charles_Ling.pdf pp. 21-22',
     async () => {
       const data = new Uint8Array(fs.readFileSync(REAL_SAGA_PDF));
       const res = await extractPdfCurves(data, { pages: [21, 22] });
       const p21 = res.curves.filter((c) => c.page === 21);
       const p22 = res.curves.filter((c) => c.page === 22);
-      expect(p21.length).toBe(6);
-      expect(p22.length).toBe(6);
-      for (const c of [...p21, ...p22]) {
-        expect(c.gridLength).toBe(200);
+      expect(p21.length).toBe(12);
+      expect(p22.length).toBe(12);
+      const solid21 = p21.filter((c) => c.gridLength === 200);
+      const solid22 = p22.filter((c) => c.gridLength === 200);
+      expect(solid21.length).toBe(6);
+      expect(solid22.length).toBe(6);
+      for (const c of [...solid21, ...solid22]) {
         expect(c.nVerts).toBeGreaterThanOrEqual(185);
         expect(c.nVerts).toBeLessThanOrEqual(200);
       }

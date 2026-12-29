@@ -18,6 +18,8 @@ interface GraphicsState {
   ctm: Matrix6;
   strokeRgb: [number, number, number];
   strokeTransparent: boolean;
+  fillRgb: [number, number, number];
+  fillTransparent: boolean;
 }
 
 function mulMatrix(m1: Matrix6, m2: Matrix6): Matrix6 {
@@ -83,7 +85,7 @@ function decodeConstructPath(
   args: unknown[],
   ctm: Matrix6,
   OPS: Record<string, number>
-): { isStroked: boolean; subpaths: Array<Array<[number, number]>> } {
+): { isStroked: boolean; isFilled: boolean; subpaths: Array<Array<[number, number]>> } {
   const subpaths: Array<Array<[number, number]>> = [];
   let current: Array<[number, number]> = [];
   const flush = () => {
@@ -101,11 +103,18 @@ function decodeConstructPath(
       paintOp === OPS.eoFillStroke ||
       paintOp === OPS.closeFillStroke ||
       paintOp === OPS.closeEOFillStroke;
-    if (!isStroked) return { isStroked: false, subpaths };
+    const isFilled =
+      paintOp === OPS.fill ||
+      paintOp === OPS.eoFill ||
+      paintOp === OPS.fillStroke ||
+      paintOp === OPS.eoFillStroke ||
+      paintOp === OPS.closeFillStroke ||
+      paintOp === OPS.closeEOFillStroke;
+    if (!isStroked && !isFilled) return { isStroked: false, isFilled: false, subpaths };
 
     const container = args[1] as Array<Float32Array | number[] | null> | undefined;
     const buf = container && container[0];
-    if (!buf) return { isStroked: true, subpaths };
+    if (!buf) return { isStroked, isFilled, subpaths };
 
     // pdfjs v5 DrawOPS: 0=moveTo, 1=lineTo, 2=curveTo, 3=quadraticCurveTo, 4=closePath
     let i = 0;
@@ -148,7 +157,7 @@ function decodeConstructPath(
       }
     }
     flush();
-    return { isStroked: true, subpaths };
+    return { isStroked, isFilled, subpaths };
   }
 
   // Legacy format fallback: args = [ops[], coords[]]
@@ -190,7 +199,7 @@ function decodeConstructPath(
     }
   }
   flush();
-  return { isStroked: true, subpaths };
+  return { isStroked: true, isFilled: false, subpaths };
 }
 
 function computeBBox(pts: Array<[number, number]>) {
@@ -220,7 +229,7 @@ function isCandidateDataCurve(p: RawStrokedPath): boolean {
   }
   const w = p.bbox.x1 - p.bbox.x0;
   const h = p.bbox.y1 - p.bbox.y0;
-  if (w < 20 || h < 4) return false;
+  if (w < 20 || h < 1.5) return false;
 
   // Check x is predominantly monotonic (data curve vs closed polygon/glyph/circle!)
   let inc = 0;
@@ -239,6 +248,279 @@ function isCandidateDataCurve(p: RawStrokedPath): boolean {
   const [r, g, b] = p.strokeRgb;
   if (r > 0.92 && g > 0.92 && b > 0.92) return false;
 
+  return true;
+}
+
+/**
+ * Class-A2 & A4a: Recover a curve from a multi-subpath stroke (dashed or clip-split)
+ * or a multi-subpath fill (PowerPoint/Illustrator flattened dashed/dotted/marker curves).
+ */
+function tryExtractMultiSubpathCurve(
+  subpaths: Array<Array<[number, number]>>,
+  rgb: [number, number, number],
+  hex: string,
+  fromFill: boolean
+): RawStrokedPath | null {
+  if (subpaths.length < 2) return null;
+  if (rgb[0] > 0.92 && rgb[1] > 0.92 && rgb[2] > 0.92) return null;
+
+  // Case 1: Dashed / dotted / marker sequence (>= 15 small subpaths marching monotonically in x)
+  if (subpaths.length >= 15) {
+    const centroids: Array<[number, number]> = [];
+    let sumW = 0;
+    let sumH = 0;
+    let maxW = 0;
+    let maxH = 0;
+    for (const sp of subpaths) {
+      const bb = computeBBox(sp);
+      const sw = bb.x1 - bb.x0;
+      const sh = bb.y1 - bb.y0;
+      if (sw > 14 || sh > 14) return null;
+      sumW += sw;
+      sumH += sh;
+      if (sw > maxW) maxW = sw;
+      if (sh > maxH) maxH = sh;
+      // Use midpoint of bbox (more accurate than vertex mean when closing vertex repeats)
+      centroids.push([0.5 * (bb.x0 + bb.x1), 0.5 * (bb.y0 + bb.y1)]);
+    }
+    const avgW = sumW / subpaths.length;
+    const avgH = sumH / subpaths.length;
+    if (fromFill && (avgW > 6.5 || avgH > 6.5 || maxW > 12 || maxH > 12)) return null;
+
+    const bbox = computeBBox(centroids);
+    const spanY = bbox.y1 - bbox.y0;
+    // Guard against filled vector text glyphs on a horizontal text line (black/gray & flat spanY < 6pt)
+    const isNearBlack = Math.max(rgb[0], rgb[1], rgb[2]) < 0.25;
+    if (fromFill && isNearBlack && spanY < 6) return null;
+
+    const cand: RawStrokedPath = { points: centroids, strokeRgb: [...rgb] as [number, number, number], strokeHex: hex, bbox };
+    return isCandidateDataCurve(cand) ? cand : null;
+  }
+
+  // Case 2: Stroked curve split into 2..14 longer monotonic pieces (e.g. clipped at y-axis limit)
+  if (!fromFill && subpaths.length >= 2 && subpaths.length <= 14) {
+    const merged: Array<[number, number]> = [];
+    let dir = 0;
+    for (const sp of subpaths) {
+      if (merged.length > 0) {
+        const prev = merged[merged.length - 1];
+        const next = sp[0];
+        const dx = next[0] - prev[0];
+        if (dir === 0 && Math.abs(dx) > 1e-3) dir = dx > 0 ? 1 : -1;
+        if (dir !== 0 && dx * dir < -1.5) return null;
+      }
+      for (const pt of sp) merged.push(pt);
+    }
+    if (merged.length >= 15) {
+      const cand: RawStrokedPath = {
+        points: merged,
+        strokeRgb: [...rgb] as [number, number, number],
+        strokeHex: hex,
+        bbox: computeBBox(merged),
+      };
+      return isCandidateDataCurve(cand) ? cand : null;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Class-A4b: Recover a thin outlined-stroke curve exported as a single closed fill polygon
+ * (e.g. Illustrator/Figma stroke-to-path), while strictly rejecting wide ±SD shaded bands.
+ */
+function tryExtractThinFilledRibbon(
+  sp: Array<[number, number]>,
+  rgb: [number, number, number],
+  hex: string
+): RawStrokedPath | null {
+  if (sp.length < 30) return null;
+  if (rgb[0] > 0.92 && rgb[1] > 0.92 && rgb[2] > 0.92) return null;
+  const bb = computeBBox(sp);
+  const w = bb.x1 - bb.x0;
+  const h = bb.y1 - bb.y0;
+  if (w < 20 || h < 1.5) return null;
+
+  // Strip duplicate closing vertex if present
+  const pts =
+    sp.length > 2 && Math.hypot(sp[0][0] - sp[sp.length - 1][0], sp[0][1] - sp[sp.length - 1][1]) < 1e-3
+      ? sp.slice(0, -1)
+      : sp;
+  const m = pts.length;
+  if (m < 28) return null;
+
+  let iMin = 0;
+  let iMax = 0;
+  for (let i = 1; i < m; i++) {
+    if (pts[i][0] < pts[iMin][0]) iMin = i;
+    if (pts[i][0] > pts[iMax][0]) iMax = i;
+  }
+  if (iMin === iMax) return null;
+
+  // Split closed ring into two chains connecting iMin -> iMax
+  const chainA: Array<[number, number]> = [];
+  for (let i = iMin; ; i = (i + 1) % m) {
+    chainA.push(pts[i]);
+    if (i === iMax) break;
+  }
+  const chainB: Array<[number, number]> = [];
+  for (let i = iMin; ; i = (i - 1 + m) % m) {
+    chainB.push(pts[i]);
+    if (i === iMax) break;
+  }
+  if (chainA.length < 15 || chainB.length < 15) return null;
+
+  const isMonotonicInc = (ch: Array<[number, number]>): boolean => {
+    let inc = 0;
+    let dec = 0;
+    for (let i = 1; i < ch.length; i++) {
+      const dx = ch[i][0] - ch[i - 1][0];
+      if (dx > 1e-4) inc++;
+      else if (dx < -1e-4) dec++;
+    }
+    return inc + dec >= 14 && inc / (inc + dec) >= 0.92;
+  };
+  if (!isMonotonicInc(chainA) || !isMonotonicInc(chainB)) return null;
+
+  // Interpolate chainB(x) along chainA's x coordinates and measure ribbon thickness
+  const centerline: Array<[number, number]> = [];
+  const thicknesses: number[] = [];
+  let bi = 0;
+  for (let ai = 0; ai < chainA.length; ai++) {
+    const [ax, ay] = chainA[ai];
+    while (bi + 1 < chainB.length - 1 && chainB[bi + 1][0] < ax) bi++;
+    const [bx0, by0] = chainB[bi];
+    const [bx1, by1] = chainB[Math.min(bi + 1, chainB.length - 1)];
+    const denom = bx1 - bx0;
+    const t = Math.abs(denom) > 1e-9 ? Math.max(0, Math.min(1, (ax - bx0) / denom)) : 0;
+    const by = by0 + t * (by1 - by0);
+    thicknesses.push(Math.abs(ay - by));
+    centerline.push([ax, 0.5 * (ay + by)]);
+  }
+  thicknesses.sort((a, b) => a - b);
+  const medianThick = thicknesses[Math.floor(thicknesses.length * 0.5)];
+  const p95Thick = thicknesses[Math.floor(thicknesses.length * 0.95)];
+  // Strict thin-stroke ribbon guard: rejects wide ±SD shaded fill_between bands!
+  if (medianThick < 0.05 || medianThick > 4.5 || p95Thick > 9.0) return null;
+
+  const cand: RawStrokedPath = {
+    points: centerline,
+    strokeRgb: [...rgb] as [number, number, number],
+    strokeHex: hex,
+    bbox: computeBBox(centerline),
+  };
+  return isCandidateDataCurve(cand) ? cand : null;
+}
+
+/**
+ * Class-A3: Stitch consecutive same-color short stroked segments (e.g. Plotly / TikZ / MATLAB / R
+ * emitting each segment as a separate 2-point stroke op) into continuous data curves.
+ */
+function stitchShortStrokedSegments(allStroked: RawStrokedPath[]): RawStrokedPath[] {
+  const stitched: RawStrokedPath[] = [];
+  const activeByHex = new Map<
+    string,
+    { points: Array<[number, number]>; rgb: [number, number, number]; dir: number }
+  >();
+
+  const flushHex = (hex: string) => {
+    const chain = activeByHex.get(hex);
+    if (!chain) return;
+    activeByHex.delete(hex);
+    if (chain.points.length >= 15) {
+      const cand: RawStrokedPath = {
+        points: chain.points,
+        strokeRgb: [...chain.rgb] as [number, number, number],
+        strokeHex: hex,
+        bbox: computeBBox(chain.points),
+      };
+      if (isCandidateDataCurve(cand)) stitched.push(cand);
+    }
+  };
+
+  for (const s of allStroked) {
+    // Only stitch short non-box segments (2..8 vertices)
+    if (s.points.length < 2 || s.points.length > 8) continue;
+    const sw = s.bbox.x1 - s.bbox.x0;
+    const sh = s.bbox.y1 - s.bbox.y0;
+    // Skip axis spines/gridlines/boxes
+    if (sw > 25 && sh <= 0.8) continue;
+    if (sh > 25 && sw <= 0.8) continue;
+    if (s.points.length === 5 && Math.hypot(s.points[0][0] - s.points[4][0], s.points[0][1] - s.points[4][1]) < 0.5) {
+      continue;
+    }
+
+    const hex = s.strokeHex;
+    const cur = activeByHex.get(hex);
+    if (!cur) {
+      const segDx = s.points[s.points.length - 1][0] - s.points[0][0];
+      activeByHex.set(hex, {
+        points: [...s.points],
+        rgb: [...s.strokeRgb] as [number, number, number],
+        dir: segDx > 1e-4 ? 1 : segDx < -1e-4 ? -1 : 0,
+      });
+      continue;
+    }
+
+    const prevEnd = cur.points[cur.points.length - 1];
+    const nextStart = s.points[0];
+    const nextEnd = s.points[s.points.length - 1];
+    const dist = Math.hypot(nextStart[0] - prevEnd[0], nextStart[1] - prevEnd[1]);
+
+    if (dist <= 0.8) {
+      // Exact connected segment-by-segment polyline!
+      const dx = nextEnd[0] - prevEnd[0];
+      if (cur.dir === 0 && Math.abs(dx) > 1e-4) cur.dir = dx > 0 ? 1 : -1;
+      if (cur.dir === 0 || dx * cur.dir >= -0.5) {
+        for (let k = 1; k < s.points.length; k++) cur.points.push(s.points[k]);
+        continue;
+      }
+    } else if (s.points.length <= 4 && sw <= 12 && sh <= 12) {
+      // Consecutive same-color dashed stroke segments marching forward in x
+      const dxGap = nextStart[0] - prevEnd[0];
+      const dyGap = Math.abs(nextStart[1] - prevEnd[1]);
+      const dirOk = cur.dir === 0 ? Math.abs(dxGap) <= 15 : dxGap * cur.dir >= 0 && Math.abs(dxGap) <= 15;
+      if (dirOk && dyGap <= 25) {
+        if (cur.dir === 0 && Math.abs(dxGap) > 1e-4) cur.dir = dxGap > 0 ? 1 : -1;
+        cur.points.push([0.5 * (s.bbox.x0 + s.bbox.x1), 0.5 * (s.bbox.y0 + s.bbox.y1)]);
+        continue;
+      }
+    }
+
+    // Cannot extend existing chain for this color -> flush and start new chain
+    flushHex(hex);
+    const segDx = nextEnd[0] - nextStart[0];
+    activeByHex.set(hex, {
+      points: [...s.points],
+      rgb: [...s.strokeRgb] as [number, number, number],
+      dir: segDx > 1e-4 ? 1 : segDx < -1e-4 ? -1 : 0,
+    });
+  }
+
+  for (const hex of Array.from(activeByHex.keys())) {
+    flushHex(hex);
+  }
+  return stitched;
+}
+
+/** Check if two candidate curves are identical overlapped draws (comparing color, bbox, and interior points). */
+function isDuplicateCurve(a: RawStrokedPath, b: RawStrokedPath): boolean {
+  if (a.strokeHex !== b.strokeHex) return false;
+  if (
+    Math.abs(a.bbox.x0 - b.bbox.x0) > 1.2 ||
+    Math.abs(a.bbox.y0 - b.bbox.y0) > 1.2 ||
+    Math.abs(a.bbox.x1 - b.bbox.x1) > 1.2 ||
+    Math.abs(a.bbox.y1 - b.bbox.y1) > 1.2
+  ) {
+    return false;
+  }
+  // Sample 5 positions along both polylines to verify true geometric overlap
+  const fracs = [0, 0.25, 0.5, 0.75, 1];
+  for (const f of fracs) {
+    const pa = a.points[Math.min(a.points.length - 1, Math.round(f * (a.points.length - 1)))];
+    const pb = b.points[Math.min(b.points.length - 1, Math.round(f * (b.points.length - 1)))];
+    if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1]) > 1.2) return false;
+  }
   return true;
 }
 
@@ -340,14 +622,64 @@ export async function extractPdfCurves(
           ctm: [1, 0, 0, 1, 0, 0],
           strokeRgb: [0, 0, 0],
           strokeTransparent: false,
+          fillRgb: [0, 0, 0],
+          fillTransparent: false,
         };
 
         const allStroked: RawStrokedPath[] = [];
+        const shortStrokesForStitching: RawStrokedPath[] = [];
+        const extraCandidates: RawStrokedPath[] = [];
         let pendingSubpaths: Array<Array<[number, number]>> = [];
         let largeRasterCount = 0;
 
         const fnArr = opList.fnArray;
         const argsArr = opList.argsArray;
+
+        const pushStrokedSubpaths = (subpaths: Array<Array<[number, number]>>) => {
+          if (state.strokeTransparent || subpaths.length === 0) return;
+          const hex = rgbToHex(state.strokeRgb);
+          let hadSingleCandidate = false;
+          const created: RawStrokedPath[] = [];
+          for (const sp of subpaths) {
+            const p: RawStrokedPath = {
+              points: sp,
+              strokeRgb: [...state.strokeRgb] as [number, number, number],
+              strokeHex: hex,
+              bbox: computeBBox(sp),
+            };
+            allStroked.push(p);
+            created.push(p);
+            if (sp.length >= 15 && isCandidateDataCurve(p)) hadSingleCandidate = true;
+          }
+          // Class-A2: Recover multi-move dashed or clip-split stroked curves
+          if (!hadSingleCandidate && subpaths.length >= 2) {
+            const recovered = tryExtractMultiSubpathCurve(subpaths, state.strokeRgb, hex, false);
+            if (recovered) {
+              extraCandidates.push(recovered);
+              return;
+            }
+          }
+          // Only feed individual single-subpath short strokes into cross-op segment stitcher
+          if (subpaths.length === 1 && created[0].points.length <= 8) {
+            shortStrokesForStitching.push(created[0]);
+          }
+        };
+
+        const pushFilledSubpaths = (subpaths: Array<Array<[number, number]>>) => {
+          if (state.fillTransparent || subpaths.length === 0) return;
+          const hex = rgbToHex(state.fillRgb);
+          if (subpaths.length >= 15) {
+            // Class-A4a: PowerPoint/Illustrator flattened dashed/dotted/marker fill curves
+            const dashed = tryExtractMultiSubpathCurve(subpaths, state.fillRgb, hex, true);
+            if (dashed) extraCandidates.push(dashed);
+          } else {
+            // Class-A4b: Thin closed filled stroke ribbons (excluding wide ±SD shaded bands)
+            for (const sp of subpaths) {
+              const ribbon = tryExtractThinFilledRibbon(sp, state.fillRgb, hex);
+              if (ribbon) extraCandidates.push(ribbon);
+            }
+          }
+        };
 
         for (let i = 0; i < fnArr.length; i++) {
           const fn = fnArr[i];
@@ -358,6 +690,8 @@ export async function extractPdfCurves(
               ctm: [...state.ctm] as Matrix6,
               strokeRgb: [...state.strokeRgb] as [number, number, number],
               strokeTransparent: state.strokeTransparent,
+              fillRgb: [...state.fillRgb] as [number, number, number],
+              fillTransparent: state.fillTransparent,
             });
           } else if (fn === OPS.restore) {
             const prev = stack.pop();
@@ -370,6 +704,8 @@ export async function extractPdfCurves(
               ctm: [...state.ctm] as Matrix6,
               strokeRgb: [...state.strokeRgb] as [number, number, number],
               strokeTransparent: state.strokeTransparent,
+              fillRgb: [...state.fillRgb] as [number, number, number],
+              fillTransparent: state.fillTransparent,
             });
             const mat = args[0] as Matrix6 | null | undefined;
             if (mat && mat.length === 6) {
@@ -392,27 +728,44 @@ export async function extractPdfCurves(
             state.strokeRgb = parseCmykToRgb(args);
           } else if (fn === OPS.setStrokeColor || fn === OPS.setStrokeColorN) {
             state.strokeTransparent = false;
-            if (args.length >= 3 && typeof args[0] === 'number') {
+            if (
+              (args.length === 1 && typeof args[0] === 'string') ||
+              (args.length >= 3 && typeof args[0] === 'number')
+            ) {
               state.strokeRgb = parseStrokeRgbArgs(args);
             } else if (args.length === 1 && typeof args[0] === 'number') {
               const g = Number(args[0]);
               state.strokeRgb = [g, g, g];
             }
+          } else if (OPS.setFillTransparent !== undefined && fn === OPS.setFillTransparent) {
+            state.fillTransparent = true;
+          } else if (fn === OPS.setFillRGBColor) {
+            state.fillTransparent = false;
+            state.fillRgb = parseStrokeRgbArgs(args);
+          } else if (fn === OPS.setFillGray) {
+            state.fillTransparent = false;
+            const g = Number(args[0] ?? 0);
+            state.fillRgb = [g, g, g];
+          } else if (fn === OPS.setFillCMYKColor) {
+            state.fillTransparent = false;
+            state.fillRgb = parseCmykToRgb(args);
+          } else if (fn === OPS.setFillColor || fn === OPS.setFillColorN) {
+            state.fillTransparent = false;
+            if (
+              (args.length === 1 && typeof args[0] === 'string') ||
+              (args.length >= 3 && typeof args[0] === 'number')
+            ) {
+              state.fillRgb = parseStrokeRgbArgs(args);
+            } else if (args.length === 1 && typeof args[0] === 'number') {
+              const g = Number(args[0]);
+              state.fillRgb = [g, g, g];
+            }
           } else if (fn === OPS.constructPath) {
             const decoded = decodeConstructPath(args, state.ctm, OPS);
             if (typeof args[0] === 'number') {
               // pdfjs v5: constructPath already includes the paintOp!
-              if (decoded.isStroked && !state.strokeTransparent) {
-                const hex = rgbToHex(state.strokeRgb);
-                for (const sp of decoded.subpaths) {
-                  allStroked.push({
-                    points: sp,
-                    strokeRgb: [...state.strokeRgb] as [number, number, number],
-                    strokeHex: hex,
-                    bbox: computeBBox(sp),
-                  });
-                }
-              }
+              if (decoded.isStroked) pushStrokedSubpaths(decoded.subpaths);
+              if (decoded.isFilled && !decoded.isStroked) pushFilledSubpaths(decoded.subpaths);
             } else {
               pendingSubpaths.push(...decoded.subpaths);
             }
@@ -424,19 +777,12 @@ export async function extractPdfCurves(
             fn === OPS.closeFillStroke ||
             fn === OPS.closeEOFillStroke
           ) {
-            if (pendingSubpaths.length > 0 && !state.strokeTransparent) {
-              const hex = rgbToHex(state.strokeRgb);
-              for (const sp of pendingSubpaths) {
-                allStroked.push({
-                  points: sp,
-                  strokeRgb: [...state.strokeRgb] as [number, number, number],
-                  strokeHex: hex,
-                  bbox: computeBBox(sp),
-                });
-              }
-            }
+            pushStrokedSubpaths(pendingSubpaths);
             pendingSubpaths = [];
-          } else if (fn === OPS.fill || fn === OPS.eoFill || fn === OPS.endPath) {
+          } else if (fn === OPS.fill || fn === OPS.eoFill) {
+            pushFilledSubpaths(pendingSubpaths);
+            pendingSubpaths = [];
+          } else if (fn === OPS.endPath) {
             pendingSubpaths = [];
           } else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject) {
             // Estimate rendered size via CTM (ignore tiny icons < 32pt)
@@ -449,7 +795,10 @@ export async function extractPdfCurves(
         }
 
         const axisLines = collectAxisLines(allStroked);
-        const candidates = allStroked.filter(isCandidateDataCurve);
+        const directCandidates = allStroked.filter(isCandidateDataCurve);
+        // Class-A3: Stitch consecutive same-color 2-point stroked segments (Plotly/TikZ/R)
+        const stitchedCandidates = stitchShortStrokedSegments(shortStrokesForStitching);
+        const candidates = [...directCandidates, ...stitchedCandidates, ...extraCandidates];
 
         // Sort curves in natural reading order: top-to-bottom (higher PDF y first), left-to-right
         candidates.sort((a, b) => {
@@ -459,18 +808,12 @@ export async function extractPdfCurves(
           return a.bbox.x0 - b.bbox.x0;
         });
 
-        // Deduplicate identical overlapped strokes (e.g., double-drawn vector paths)
+        // Class-A1: Deduplicate only truly identical overlapped draws (same color, bbox, and interior points)
         const deduped: RawStrokedPath[] = [];
         for (const c of candidates) {
-          const isDup = deduped.some(
-            (d) =>
-              d.points.length === c.points.length &&
-              Math.abs(d.bbox.x0 - c.bbox.x0) < 0.2 &&
-              Math.abs(d.bbox.y0 - c.bbox.y0) < 0.2 &&
-              Math.abs(d.bbox.x1 - c.bbox.x1) < 0.2 &&
-              Math.abs(d.bbox.y1 - c.bbox.y1) < 0.2
-          );
-          if (!isDup) deduped.push(c);
+          if (!deduped.some((d) => isDuplicateCurve(d, c))) {
+            deduped.push(c);
+          }
         }
 
         for (let idx = 0; idx < deduped.length; idx++) {

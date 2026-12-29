@@ -149,14 +149,15 @@ describe('Full end-to-end forensic scan pipeline', () => {
       });
 
       expect(report.overallVerdict).toBe('confirmed_synthetic');
-      expect(report.curves.length).toBe(12);
-      for (const item of report.curves) {
-        expect(item.verdict, `${item.curve.label} should be confirmed_synthetic`).toBe('confirmed_synthetic');
+      expect(report.curves.length).toBe(24);
+      const confirmed = report.curves.filter((c) => c.verdict === 'confirmed_synthetic');
+      expect(confirmed.length).toBe(12);
+      for (const item of confirmed) {
         expect(item.fit!.rmsNorm).toBeLessThan(2e-5);
       }
 
-      const seeds21 = report.curves.filter((c) => c.curve.page === 21).map((c) => c.bestHit!.seed).sort((a, b) => a - b);
-      const seeds22 = report.curves.filter((c) => c.curve.page === 22).map((c) => c.bestHit!.seed).sort((a, b) => a - b);
+      const seeds21 = confirmed.filter((c) => c.curve.page === 21).map((c) => c.bestHit!.seed).sort((a, b) => a - b);
+      const seeds22 = confirmed.filter((c) => c.curve.page === 22).map((c) => c.bestHit!.seed).sort((a, b) => a - b);
       expect(seeds21).toEqual([43, 47, 47, 51, 102, 553]);
       expect(seeds22).toEqual([43, 47, 47, 51, 102, 553]);
 
