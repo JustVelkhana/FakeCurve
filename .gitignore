@@ -1,0 +1,6 @@
+node_modules/
+dist/
+.superpowers/
+*.local.pdf
+.DS_Store
+Thumbs.db
