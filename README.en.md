@@ -14,7 +14,7 @@
 > **Important**: **FakeCurve** is an automated statistical and vector-geometry screening tool intended solely for research integrity exploration and reproducibility verification.
 >
 > - **A positive match does NOT by itself establish academic misconduct.** Curves matching a standard PRNG seed or another figure in the same document may arise from disclosed synthetic simulations, toy benchmarks, or leftover draft placeholders.
-> - **No hit does NOT certify data authenticity.** v1 analyzes vector paths only; it does not trace raster bitmaps (PNG/JPEG) or exhaustively search arbitrary 32-bit seeds or undocumented nonlinear transformations.
+> - **No hit does NOT certify data authenticity.** Analyzes vector paths only; it does not trace raster bitmaps (PNG/JPEG) or exhaustively search arbitrary 32-bit seeds or undocumented nonlinear transformations.
 > - Always interpret findings alongside the paper's text, methodology, and original experimental logs before drawing conclusions or making public claims.
 
 ---
@@ -52,7 +52,7 @@ Inspired by the curve-forensics methodology introduced in [ETH ZÃ¼rich SRI Lab â
 
 ---
 
-## Known Limitations (v1)
+## Known Limitations
 
 - **Vector figures only**: Embedded raster images (PNG/JPEG) are not pixel-traced; pages containing raster images display an explicit notice.
 - **Seed search budget**: Default Fast Mode scans seeds `0..2000` plus common seeds (`1990..2035`, `3407`, `4242`, `12345`, `123456`, `1337`, `9999`, etc.); Deep Mode extends to `0..10000`.
