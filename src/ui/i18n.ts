@@ -2,7 +2,6 @@ export type Lang = 'zh' | 'en';
 
 export interface UiStrings {
   subtitle: string;
-  privacyNote: string;
   dropTitle: string;
   dropHint: string;
   fileInputLabel: string;
@@ -56,19 +55,15 @@ export interface UiStrings {
   relIdentical: string;
   relShift: string;
   relAffine: string;
-  disclaimerTitle: string;
-  disclaimerBody: string;
   errorTitle: string;
   errorNoPdf: string;
   errorInvalidPages: string;
   errorNoGenerators: string;
-  footerCredit: string;
 }
 
 export const STRINGS: Record<Lang, UiStrings> = {
   zh: {
     subtitle: '论文矢量曲线随机种子造假与跨图复制检测',
-    privacyNote: '100% 在浏览器本地完成计算，PDF 不会上传到任何服务器',
     dropTitle: '拖拽学术论文 PDF 到此处，或点击选择文件',
     dropHint: '支持矢量图表 PDF（Matplotlib / LaTeX / Illustrator / PPT 导出）',
     fileInputLabel: '选择 PDF 文件',
@@ -124,18 +119,13 @@ export const STRINGS: Record<Lang, UiStrings> = {
     relIdentical: '完全一致',
     relShift: '纵轴平移',
     relAffine: '仿射缩放',
-    disclaimerTitle: '免责声明',
-    disclaimerBody:
-      '本工具仅提供自动化统计与矢量几何辅助筛查，输出结果仅反映曲线与已知伪随机数流（PRNG）或同文曲线的数值一致性，不构成对学术不端的主观定性或指控（命中可能来自合法的模拟演示、草稿占位图等）；同理，未命中也不代表数据绝对真实（首版不覆盖 PNG/JPG 位图、对数坐标轴及未收录种子或非线性变换）。请结合原始实验代码与论文上下文独立核查。',
     errorTitle: '扫描出错',
     errorNoPdf: '请先选择一个 PDF 文件。',
     errorInvalidPages: '页码范围格式有误，请使用如 21-22 或 1,3,5-8 的格式。',
     errorNoGenerators: '请至少勾选一个伪随机数生成器。',
-    footerCredit: '方法参考 ETH Zürich SRI Lab ICLR 2027 曲线取证思路',
   },
   en: {
     subtitle: 'Vector curve PRNG fabrication & cross-figure reuse detector',
-    privacyNote: '100% local in your browser — your PDF is never uploaded',
     dropTitle: 'Drop an academic PDF here, or click to select',
     dropHint: 'Works on vector figures (Matplotlib / LaTeX / Illustrator / PowerPoint PDFs)',
     fileInputLabel: 'Select PDF file',
@@ -191,14 +181,10 @@ export const STRINGS: Record<Lang, UiStrings> = {
     relIdentical: 'Identical Copy',
     relShift: 'Vertical Shift',
     relAffine: 'Affine Rescale',
-    disclaimerTitle: 'Disclaimer',
-    disclaimerBody:
-      'FakeCurve is an automated statistical screening tool that measures numerical consistency with standard PRNG streams or intra-document curve duplication. A match does not by itself establish academic misconduct (e.g., disclosed simulations or draft placeholders); conversely, no hit does not certify authenticity (v1 covers vector plots only and excludes raster bitmaps, log-scale axes, and uncovered seeds or transforms). Always verify independently against original experimental logs.',
     errorTitle: 'Scan failed',
     errorNoPdf: 'Please choose a PDF file first.',
     errorInvalidPages: 'Invalid page range. Use formats like 21-22 or 1,3,5-8.',
     errorNoGenerators: 'Select at least one PRNG generator.',
-    footerCredit: 'Methodology inspired by ETH Zürich SRI Lab ICLR 2027 curve forensics',
   },
 };
 

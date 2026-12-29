@@ -273,27 +273,24 @@ export function App({ runScan = runForensicScan }: AppProps) {
               )}
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-500">{t.privacyNote}</p>
-              <div className="flex items-center gap-2">
-                {scanning && (
-                  <button
-                    type="button"
-                    onClick={cancelActiveScan}
-                    className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    {t.cancelBtn}
-                  </button>
-                )}
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              {scanning && (
                 <button
                   type="button"
-                  disabled={!file || scanning}
-                  onClick={handleScan}
-                  className="rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  onClick={cancelActiveScan}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
-                  {scanning ? t.scanningBtn : t.scanBtn}
+                  {t.cancelBtn}
                 </button>
-              </div>
+              )}
+              <button
+                type="button"
+                disabled={!file || scanning}
+                onClick={handleScan}
+                className="rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {scanning ? t.scanningBtn : t.scanBtn}
+              </button>
             </div>
 
             {/* Live progress bar */}
@@ -499,13 +496,6 @@ export function App({ runScan = runForensicScan }: AppProps) {
               )}
             </div>
           )}
-
-          {/* Always-visible concise Disclaimer */}
-          <footer className="rounded-xl border border-slate-200 bg-white/70 p-4 text-xs leading-relaxed text-slate-600">
-            <div className="font-semibold text-slate-800">{t.disclaimerTitle}</div>
-            <p className="mt-1">{t.disclaimerBody}</p>
-            <p className="mt-2 text-[11px] text-slate-400">{t.footerCredit}</p>
-          </footer>
         </main>
       </div>
     </div>

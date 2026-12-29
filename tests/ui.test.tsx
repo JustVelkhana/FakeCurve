@@ -138,18 +138,22 @@ function makeFakePdfFile(name = 'demo_paper.pdf'): File {
 }
 
 describe('FakeCurve minimalist bilingual UI', () => {
-  it('renders minimalist dropzone, Chinese default copy, language switcher to EN, and visible Disclaimer', () => {
+  it('renders ultra-minimalist Chinese default dropzone, EN language switcher, and omits in-page privacy/disclaimer clutter', () => {
     render(<App />);
 
     expect(screen.getByText('FakeCurve')).toBeInTheDocument();
-    expect(screen.getByText(/免责声明/)).toBeInTheDocument();
-    expect(screen.getByText(/浏览器本地/)).toBeInTheDocument();
+    expect(screen.getByText(/拖拽学术论文 PDF/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /开始扫描/ })).toBeInTheDocument();
     expect(screen.getByLabelText(/PDF/i)).toBeInTheDocument();
+    expect(screen.queryByText(/免责声明/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/浏览器本地/)).not.toBeInTheDocument();
 
     // Switch to English
     fireEvent.click(screen.getByRole('button', { name: /EN/i }));
-    expect(screen.getByText(/Disclaimer/i)).toBeInTheDocument();
-    expect(screen.getByText(/100% local in your browser/i)).toBeInTheDocument();
+    expect(screen.getByText(/Drop an academic PDF/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Scan PDF/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Disclaimer/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/100% local in your browser/i)).not.toBeInTheDocument();
   });
 
   it('renders VerdictBanner, CurveCard 3-panel SVG proof, ReusePanel, and Copy/Download Python code buttons for a confirmed report', async () => {
