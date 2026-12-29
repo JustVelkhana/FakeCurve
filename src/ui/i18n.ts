@@ -40,9 +40,19 @@ export interface UiStrings {
   rasterWarningBody: (pages: number[]) => string;
   mixedRasterWarningBody: (pages: number[]) => string;
   sectionFlagged: string;
+  sectionConfirmed: string;
+  sectionSuspicious: string;
   sectionReuse: string;
   sectionCode: string;
   sectionAllCurves: (count: number) => string;
+  toggleBarLabel: string;
+  toggleConfirmed: string;
+  toggleSuspicious: string;
+  toggleReuse: string;
+  toggleCode: string;
+  toggleAllCurves: string;
+  showMore: (remaining: number) => string;
+  showAll: string;
   badgeConfirmed: string;
   badgeSuspicious: string;
   badgeNoHit: string;
@@ -105,9 +115,19 @@ export const STRINGS: Record<Lang, UiStrings> = {
     mixedRasterWarningBody: (pages) =>
       `第 ${pages.join(', ')} 页除矢量曲线外还包含嵌入 PNG/JPEG 位图，其中的位图曲线未在 v1 中进行像素追踪。`,
     sectionFlagged: '随机种子命中证据',
+    sectionConfirmed: '确认合成曲线',
+    sectionSuspicious: '高度可疑曲线',
     sectionReuse: '跨图 / 跨子图复制与平移',
     sectionCode: '最小复现画图代码（Python）',
-    sectionAllCurves: (count) => `查看全部已提取矢量曲线明细（共 ${count} 条）`,
+    sectionAllCurves: (count) => `全部已提取矢量曲线明细（共 ${count} 条）`,
+    toggleBarLabel: '按需展开结果模块',
+    toggleConfirmed: '确认合成',
+    toggleSuspicious: '高度可疑',
+    toggleReuse: '跨图复用',
+    toggleCode: '复现代码',
+    toggleAllCurves: '全部曲线',
+    showMore: (remaining) => `显示更多（剩余 ${remaining} 项）`,
+    showAll: '显示全部',
     badgeConfirmed: '确认合成',
     badgeSuspicious: '高度可疑',
     badgeNoHit: '未命中',
@@ -168,9 +188,19 @@ export const STRINGS: Record<Lang, UiStrings> = {
     mixedRasterWarningBody: (pages) =>
       `Pages [${pages.join(', ')}] contain embedded PNG/JPEG raster images alongside vector paths; bitmap-only plots on these pages are not covered in v1.`,
     sectionFlagged: 'Flagged PRNG Evidence',
+    sectionConfirmed: 'Confirmed Synthetic Curves',
+    sectionSuspicious: 'Suspicious Curves',
     sectionReuse: 'Cross-Figure Reuse & Shifts',
     sectionCode: 'Minimal Reproduction Code (Python)',
-    sectionAllCurves: (count) => `Inspect all extracted vector curves (${count})`,
+    sectionAllCurves: (count) => `All extracted vector curves (${count})`,
+    toggleBarLabel: 'Toggle result sections',
+    toggleConfirmed: 'Confirmed',
+    toggleSuspicious: 'Suspicious',
+    toggleReuse: 'Reuse pairs',
+    toggleCode: 'Python code',
+    toggleAllCurves: 'All curves',
+    showMore: (remaining) => `Show more (${remaining} left)`,
+    showAll: 'Show all',
     badgeConfirmed: 'Confirmed Synthetic',
     badgeSuspicious: 'Suspicious',
     badgeNoHit: 'No Hit',

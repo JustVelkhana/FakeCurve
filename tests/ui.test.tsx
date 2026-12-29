@@ -156,7 +156,7 @@ describe('FakeCurve minimalist bilingual UI', () => {
     expect(screen.queryByText(/100% local in your browser/i)).not.toBeInTheDocument();
   });
 
-  it('renders VerdictBanner, CurveCard 3-panel SVG proof, ReusePanel, and Copy/Download Python code buttons for a confirmed report', async () => {
+  it('keeps result sections collapsed behind category toggles by default and expands CurveCard, ReusePanel, and CodePanel on demand', async () => {
     const mockReport = makeConfirmedReport();
     const mockRunScan = vi.fn(
       async (
@@ -179,23 +179,73 @@ describe('FakeCurve minimalist bilingual UI', () => {
       expect(screen.getByTestId('verdict-banner')).toBeInTheDocument();
     });
 
-    // Verdict + CurveCard + 3 SVG panels
+    // Verdict banner is visible immediately, while heavy visual sections stay hidden until toggled on
     expect(screen.getByTestId('verdict-banner')).toHaveTextContent(/检出随机种子合成曲线/);
+    expect(within(screen.getByTestId('verdict-banner')).getByRole('button', { name: /导出.*\.md/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('curve-card-p21_c1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('reuse-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('code-panel')).not.toBeInTheDocument();
+
+    // Toggle Confirmed Synthetic ON -> renders CurveCard with 3 SVG panels, then OFF hides it
+    const confirmedToggle = screen.getByRole('button', { name: /确认合成.*1/ });
+    expect(confirmedToggle).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(confirmedToggle);
+    expect(confirmedToggle).toHaveAttribute('aria-pressed', 'true');
     const card = screen.getByTestId('curve-card-p21_c1');
     expect(card).toHaveTextContent(/seed=43|43/);
     expect(card.querySelectorAll('svg').length).toBeGreaterThanOrEqual(3);
+    fireEvent.click(confirmedToggle);
+    expect(screen.queryByTestId('curve-card-p21_c1')).not.toBeInTheDocument();
 
-    // ReusePanel + shift value
+    // Toggle Cross-Curve Reuse ON -> renders ReusePanel with shift value & SVG
+    const reuseToggle = screen.getByRole('button', { name: /跨图复用.*1/ });
+    fireEvent.click(reuseToggle);
     const reuse = screen.getByTestId('reuse-panel');
     expect(reuse).toHaveTextContent('0.00634');
     expect(reuse.querySelectorAll('svg').length).toBeGreaterThanOrEqual(1);
 
-    // CodePanel + Copy/Download buttons
+    // Toggle Reproduction Code ON -> renders CodePanel with Copy/Download buttons
+    const codeToggle = screen.getByRole('button', { name: /复现代码/ });
+    fireEvent.click(codeToggle);
     const codePanel = screen.getByTestId('code-panel');
     expect(codePanel).toHaveTextContent('np.random.seed(43)');
     expect(within(codePanel).getByRole('button', { name: /复制.*\.py|复制代码/ })).toBeInTheDocument();
     expect(within(codePanel).getByRole('button', { name: /下载.*\.py/ })).toBeInTheDocument();
-    expect(within(screen.getByTestId('verdict-banner')).getByRole('button', { name: /导出.*\.md/ })).toBeInTheDocument();
+  });
+
+  it('paginates large result lists (20 at a time) when a category toggle is enabled', async () => {
+    const base = makeConfirmedReport();
+    const manyCurves = Array.from({ length: 35 }, (_, i) => ({
+      ...base.curves[0],
+      curve: {
+        ...base.curves[0].curve,
+        id: `p1_c${i + 1}`,
+        subplotIndex: i + 1,
+        label: `Page 1 #${i + 1}`,
+      },
+    }));
+    const largeReport: FullScanReport = {
+      ...base,
+      curves: manyCurves,
+      extraction: { ...base.extraction, curves: manyCurves.map((c) => c.curve) },
+      reuseMatches: [],
+    };
+    const mockRunScan = vi.fn(async () => largeReport);
+
+    const { container } = render(<App runScan={mockRunScan} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [makeFakePdfFile()] } });
+    fireEvent.click(screen.getByRole('button', { name: /开始扫描/ }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('verdict-banner')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /确认合成.*35/ }));
+    expect(container.querySelectorAll('[data-testid^="curve-card-"]').length).toBe(20);
+
+    fireEvent.click(screen.getByRole('button', { name: /显示更多/ }));
+    expect(container.querySelectorAll('[data-testid^="curve-card-"]').length).toBe(35);
   });
 
   it('Review Focus: displays clean user-facing error banner on invalid PDF upload and raster-page warning when rasterOnlyPages is non-empty', async () => {

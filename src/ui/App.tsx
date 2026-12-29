@@ -67,6 +67,26 @@ export function App({ runScan = runForensicScan }: AppProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Result section toggles (all collapsed by default to avoid flooding the page on large PDFs)
+  const PAGE_SIZE = 20;
+  const [showConfirmed, setShowConfirmed] = useState(false);
+  const [showSuspicious, setShowSuspicious] = useState(false);
+  const [showReuse, setShowReuse] = useState(false);
+  const [showCode, setShowCode] = useState(false);
+  const [showAllCurves, setShowAllCurves] = useState(false);
+  const [confirmedLimit, setConfirmedLimit] = useState(PAGE_SIZE);
+  const [suspiciousLimit, setSuspiciousLimit] = useState(PAGE_SIZE);
+
+  const resetResultToggles = useCallback(() => {
+    setShowConfirmed(false);
+    setShowSuspicious(false);
+    setShowReuse(false);
+    setShowCode(false);
+    setShowAllCurves(false);
+    setConfirmedLimit(PAGE_SIZE);
+    setSuspiciousLimit(PAGE_SIZE);
+  }, []);
+
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const t = STRINGS[lang];
@@ -85,9 +105,10 @@ export function App({ runScan = runForensicScan }: AppProps) {
       setProgress(null);
       setErrorMsg(null);
       setReport(null);
+      resetResultToggles();
       setFile(next);
     },
-    [cancelActiveScan]
+    [cancelActiveScan, resetResultToggles]
   );
 
   const onFileChange = (ev: ChangeEvent<HTMLInputElement>) => {
@@ -129,6 +150,7 @@ export function App({ runScan = runForensicScan }: AppProps) {
 
     setErrorMsg(null);
     setReport(null);
+    resetResultToggles();
     setScanning(true);
     setProgress({ stage: 'extracting', percent: 1, messageKey: 'stage_extracting', elapsedMs: 0 });
 
@@ -190,11 +212,13 @@ export function App({ runScan = runForensicScan }: AppProps) {
     downloadBlob(md, `${base}_fakecurve_report.md`, 'text/markdown;charset=utf-8');
   };
 
-  const flaggedCurves = report
-    ? report.curves.filter(
-        (c) => c.verdict === 'confirmed_synthetic' || c.verdict === 'suspicious_stream'
-      )
+  const confirmedCurves = report
+    ? report.curves.filter((c) => c.verdict === 'confirmed_synthetic')
     : [];
+  const suspiciousCurves = report
+    ? report.curves.filter((c) => c.verdict === 'suspicious_stream')
+    : [];
+  const hasFlagged = confirmedCurves.length + suspiciousCurves.length > 0;
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -427,7 +451,7 @@ export function App({ runScan = runForensicScan }: AppProps) {
 
           {/* Scan report */}
           {report && (
-            <div className="space-y-6">
+            <div className="space-y-5">
               <VerdictBanner
                 report={report}
                 t={t}
@@ -437,24 +461,161 @@ export function App({ runScan = runForensicScan }: AppProps) {
                 onDownloadMd={handleDownloadMd}
               />
 
-              {flaggedCurves.length > 0 && (
+              {/* Result section toggle switches */}
+              {(hasFlagged || report.reuseMatches.length > 0 || report.curves.length > 0) && (
+                <div
+                  data-testid="result-toggles"
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3"
+                >
+                  <span className="mr-1 text-xs text-slate-500">{t.toggleBarLabel}:</span>
+                  {confirmedCurves.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={showConfirmed}
+                      onClick={() => setShowConfirmed((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        showConfirmed
+                          ? 'border-rose-600 bg-rose-600 text-white'
+                          : 'border-rose-200 bg-rose-50/70 text-rose-800 hover:bg-rose-100'
+                      }`}
+                    >
+                      <span>{t.toggleConfirmed}</span>
+                      <span className="font-mono text-[11px] opacity-85">{confirmedCurves.length}</span>
+                    </button>
+                  )}
+                  {suspiciousCurves.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={showSuspicious}
+                      onClick={() => setShowSuspicious((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        showSuspicious
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      <span>{t.toggleSuspicious}</span>
+                      <span className="font-mono text-[11px] opacity-85">{suspiciousCurves.length}</span>
+                    </button>
+                  )}
+                  {report.reuseMatches.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={showReuse}
+                      onClick={() => setShowReuse((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        showReuse
+                          ? 'border-amber-600 bg-amber-600 text-white'
+                          : 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      <span>{t.toggleReuse}</span>
+                      <span className="font-mono text-[11px] opacity-85">{report.reuseMatches.length}</span>
+                    </button>
+                  )}
+                  {hasFlagged && (
+                    <button
+                      type="button"
+                      aria-pressed={showCode}
+                      onClick={() => setShowCode((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        showCode
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{t.toggleCode}</span>
+                    </button>
+                  )}
+                  {report.curves.length > 0 && (
+                    <button
+                      type="button"
+                      aria-pressed={showAllCurves}
+                      onClick={() => setShowAllCurves((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition cursor-pointer ${
+                        showAllCurves
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>{t.toggleAllCurves}</span>
+                      <span className="font-mono text-[11px] opacity-85">{report.curves.length}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {showConfirmed && confirmedCurves.length > 0 && (
                 <section className="space-y-3">
-                  <h2 className="text-sm font-semibold text-slate-900">{t.sectionFlagged}</h2>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {t.sectionConfirmed} ({confirmedCurves.length})
+                  </h2>
                   <div className="space-y-3">
-                    {flaggedCurves.map((item) => (
+                    {confirmedCurves.slice(0, confirmedLimit).map((item) => (
                       <CurveCard key={item.curve.id} item={item} t={t} />
                     ))}
                   </div>
+                  {confirmedCurves.length > confirmedLimit && (
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmedLimit((n) => n + PAGE_SIZE)}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {t.showMore(confirmedCurves.length - confirmedLimit)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmedLimit(confirmedCurves.length)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {t.showAll}
+                      </button>
+                    </div>
+                  )}
                 </section>
               )}
 
-              <ReusePanel
-                matches={report.reuseMatches}
-                curves={report.extraction.curves}
-                t={t}
-              />
+              {showSuspicious && suspiciousCurves.length > 0 && (
+                <section className="space-y-3">
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    {t.sectionSuspicious} ({suspiciousCurves.length})
+                  </h2>
+                  <div className="space-y-3">
+                    {suspiciousCurves.slice(0, suspiciousLimit).map((item) => (
+                      <CurveCard key={item.curve.id} item={item} t={t} />
+                    ))}
+                  </div>
+                  {suspiciousCurves.length > suspiciousLimit && (
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setSuspiciousLimit((n) => n + PAGE_SIZE)}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {t.showMore(suspiciousCurves.length - suspiciousLimit)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSuspiciousLimit(suspiciousCurves.length)}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        {t.showAll}
+                      </button>
+                    </div>
+                  )}
+                </section>
+              )}
 
-              {flaggedCurves.length > 0 && (
+              {showReuse && (
+                <ReusePanel
+                  matches={report.reuseMatches}
+                  curves={report.extraction.curves}
+                  t={t}
+                />
+              )}
+
+              {showCode && hasFlagged && (
                 <CodePanel
                   code={report.minimalPythonCode}
                   t={t}
@@ -464,11 +625,11 @@ export function App({ runScan = runForensicScan }: AppProps) {
                 />
               )}
 
-              {report.curves.length > 0 && (
-                <details className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
-                  <summary className="cursor-pointer font-medium text-slate-700">
+              {showAllCurves && report.curves.length > 0 && (
+                <section className="rounded-xl border border-slate-200 bg-white p-4 text-xs">
+                  <h2 className="font-semibold text-slate-900">
                     {t.sectionAllCurves(report.curves.length)}
-                  </summary>
+                  </h2>
                   <div className="mt-3 overflow-x-auto">
                     <table className="w-full text-left font-mono text-[11px]">
                       <thead className="border-b border-slate-200 text-slate-500">
@@ -503,7 +664,7 @@ export function App({ runScan = runForensicScan }: AppProps) {
                       </tbody>
                     </table>
                   </div>
-                </details>
+                </section>
               )}
             </div>
           )}

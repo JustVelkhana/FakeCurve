@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ExtractedCurve } from '../pdf/types.ts';
 import type { CrossCurveMatch } from '../forensics/types.ts';
 import type { UiStrings } from './i18n.ts';
@@ -7,6 +8,8 @@ interface ReusePanelProps {
   curves: ExtractedCurve[];
   t: UiStrings;
 }
+
+const PAGE_SIZE = 20;
 
 const W = 220;
 const H = 76;
@@ -26,14 +29,19 @@ function miniPolyline(arr: Float64Array, yMin: number, yMax: number): string {
 }
 
 export function ReusePanel({ matches, curves, t }: ReusePanelProps) {
+  const [limit, setLimit] = useState(PAGE_SIZE);
   if (matches.length === 0) return null;
   const byId = new Map(curves.map((c) => [c.id, c]));
+  const visible = matches.slice(0, limit);
+  const remaining = matches.length - visible.length;
 
   return (
     <section className="space-y-3" data-testid="reuse-panel">
-      <h2 className="text-sm font-semibold text-slate-900">{t.sectionReuse}</h2>
+      <h2 className="text-sm font-semibold text-slate-900">
+        {t.sectionReuse} ({matches.length})
+      </h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        {matches.map((m) => {
+        {visible.map((m) => {
           const cA = byId.get(m.curveAId);
           const cB = byId.get(m.curveBId);
           const relLabel =
@@ -95,6 +103,24 @@ export function ReusePanel({ matches, curves, t }: ReusePanelProps) {
           );
         })}
       </div>
+      {remaining > 0 && (
+        <div className="flex items-center justify-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={() => setLimit((prev) => prev + PAGE_SIZE)}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            {t.showMore(remaining)}
+          </button>
+          <button
+            type="button"
+            onClick={() => setLimit(matches.length)}
+            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+          >
+            {t.showAll}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
