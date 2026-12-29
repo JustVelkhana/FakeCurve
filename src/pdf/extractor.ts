@@ -259,7 +259,6 @@ export async function extractPdfCurves(
       data: data.slice(),
       useSystemFonts: true,
       disableFontFace: true,
-      isEvalSupported: false,
       verbosity: 0,
     });
     doc = await loadingTask.promise;
