@@ -17,23 +17,36 @@ export interface PoolScanResult {
 }
 
 function mergeHits(target: SeedCandidateHit[], incoming: SeedCandidateHit[]): SeedCandidateHit[] {
-  const all = [...target];
-  for (const hit of incoming) {
-    const idx = all.findIndex(
-      (h) =>
-        h.generator === hit.generator &&
-        h.seed === hit.seed &&
-        h.offset === hit.offset &&
-        h.filter === hit.filter
-    );
-    if (idx >= 0) {
-      if (Math.abs(hit.r) > Math.abs(all[idx].r)) all[idx] = hit;
-    } else {
-      all.push(hit);
+  const dedup = (list: SeedCandidateHit[], limit: number): SeedCandidateHit[] => {
+    const out: SeedCandidateHit[] = [];
+    for (const hit of list) {
+      const idx = out.findIndex(
+        (h) =>
+          h.generator === hit.generator &&
+          h.seed === hit.seed &&
+          h.offset === hit.offset &&
+          h.filter === hit.filter
+      );
+      if (idx >= 0) {
+        if (Math.abs(hit.r) > Math.abs(out[idx].r)) out[idx] = hit;
+      } else {
+        out.push(hit);
+      }
     }
-  }
-  all.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
-  return all.slice(0, 12);
+    out.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
+    return out.slice(0, limit);
+  };
+
+  const all = [...target, ...incoming];
+  const rawBucket = dedup(
+    all.filter((h) => h.filter === 'raw' || h.filter === 'cumsum'),
+    8
+  );
+  const smoothBucket = dedup(
+    all.filter((h) => h.filter !== 'raw' && h.filter !== 'cumsum'),
+    4
+  );
+  return [...rawBucket, ...smoothBucket].sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
 }
 
 /**
@@ -44,7 +57,7 @@ export async function runSeedScanPool(
   curves: WorkerCurvePayload[],
   seeds: number[],
   generators: GeneratorId[],
-  options: { fftArbitraryOffset: boolean; maxBlocks?: number },
+  options: { fftArbitraryOffset: boolean; maxBlocks?: number; smoothBlocks?: number },
   onShardProgress?: (completedSeeds: number, totalSeeds: number) => void,
   signal?: AbortSignal
 ): Promise<PoolScanResult> {
@@ -88,6 +101,7 @@ export async function runSeedScanPool(
         generators,
         fftArbitraryOffset: options.fftArbitraryOffset,
         maxBlocks,
+        smoothBlocks: options.smoothBlocks,
       });
       for (const c of curves) {
         hitsByCurve[c.id] = mergeHits(hitsByCurve[c.id], res.hitsByCurve[c.id] ?? []);
@@ -135,6 +149,7 @@ export async function runSeedScanPool(
         generators,
         fftArbitraryOffset: options.fftArbitraryOffset,
         maxBlocks,
+        smoothBlocks: options.smoothBlocks,
       };
       worker.postMessage(req);
     };

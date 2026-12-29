@@ -547,11 +547,12 @@ export function fitFormulaForHit(
     });
   }
 
-  // Select best candidate by BIC
+  // Select best candidate by BIC (floor mse at 1e-18 so floating-point machine epsilon
+  // cannot let an 8-parameter model beat an exact 4-parameter model)
   let best = candidates[0];
   let bestBic = Infinity;
   for (const cand of candidates) {
-    const mse = Math.max(cand.sse / Math.max(nVerts, 1), 1e-24);
+    const mse = Math.max(cand.sse / Math.max(nVerts, 1), 1e-18);
     const bic = nVerts * Math.log(mse) + cand.kParams * Math.log(Math.max(nVerts, 2));
     if (bic < bestBic) {
       bestBic = bic;

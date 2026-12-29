@@ -18,6 +18,7 @@ export interface WorkerScanRequest {
   generators: GeneratorId[];
   fftArbitraryOffset: boolean;
   maxBlocks: number;
+  smoothBlocks?: number;
 }
 
 export interface WorkerVerifyRequest {
@@ -52,6 +53,7 @@ export function runShardBatch(req: WorkerScanRequest): WorkerScanResponse {
   const res = scanSeedShardBatch(req.curves, req.seeds, req.generators, {
     fftArbitraryOffset: req.fftArbitraryOffset,
     maxBlocks: req.maxBlocks,
+    smoothBlocks: req.smoothBlocks,
   });
   return {
     type: 'scan',

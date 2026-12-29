@@ -5,6 +5,7 @@ import { ALL_GENERATORS } from '../src/prng/index.ts';
 import { runForensicScan } from '../src/forensics/pipeline.ts';
 import { runSeedScanPool, verifyHitWithControlsPool } from '../src/worker/pool.ts';
 import { generateStream } from '../src/prng/index.ts';
+import { applyNoiseFilter } from '../src/forensics/seedScanner.ts';
 import { fitFormulaForHit } from '../src/forensics/formulaFitter.ts';
 
 const SYNTH_PDF = path.resolve('tests/fixtures/synthetic_paper.pdf');
@@ -171,4 +172,65 @@ describe('Full end-to-end forensic scan pipeline', () => {
     },
     60000
   );
+
+  it('Real-world regression (Agent-Reflex pattern): Seed-Broadcast catches deep-offset blocks (block 12 raw & block 16 MA5) once same seed hits earlier curve', async () => {
+    // Build a minimal valid 1-page vector PDF in memory with 3 curves from pcg64_normal(7):
+    // Curve 1: block 1 (@101, raw), Curve 2: block 12 (@1212, raw), Curve 3: block 16 (@1616, MA5)
+    const n = 101;
+    const z = generateStream('pcg64_normal', 7, 2000);
+    const zB1 = z.subarray(101, 202);
+    const zB12 = z.subarray(1212, 1313);
+    const zB16Ma5 = applyNoiseFilter(z.subarray(1616, 1717), 'ma5');
+
+    const curvesNorm = [
+      Float64Array.from({ length: n }, (_, t) => 0.15 + 0.55 * (1 - Math.exp(-t / 25)) + 0.015 * zB1[t]),
+      Float64Array.from({ length: n }, (_, t) => 0.20 + 0.50 * (1 - Math.exp(-t / 30)) + 0.015 * zB12[t]),
+      Float64Array.from({ length: n }, (_, t) => 0.25 + 0.45 * (1 - Math.exp(-t / 20)) + 0.025 * zB16Ma5[t]),
+    ];
+
+    // Draw axis box [60, 100, 460, 300] and 3 curves inside it
+    const cmds: string[] = ['0 0 0 RG 1 w 60 100 400 200 re S'];
+    const colors = ['0.8 0.2 0.2 RG', '0.2 0.5 0.8 RG', '0.2 0.7 0.3 RG'];
+    curvesNorm.forEach((arr, ci) => {
+      cmds.push(colors[ci]);
+      for (let t = 0; t < n; t++) {
+        const x = (60 + (t / (n - 1)) * 400).toFixed(3);
+        const y = (100 + arr[t] * 200).toFixed(3);
+        cmds.push(`${x} ${y} ${t === 0 ? 'm' : 'l'}`);
+      }
+      cmds.push('S');
+    });
+    const stream = cmds.join('\n');
+    const objs = [
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 520 400] /Contents 4 0 R >> endobj',
+      `4 0 obj << /Length ${stream.length} >> stream\n${stream}\nendstream endobj`,
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offsets: number[] = [0];
+    for (const o of objs) {
+      offsets.push(pdf.length);
+      pdf += o + '\n';
+    }
+    const xrefPos = pdf.length;
+    pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (let i = 1; i < offsets.length; i++) {
+      pdf += String(offsets[i]).padStart(10, '0') + ' 00000 n \n';
+    }
+    pdf += `trailer << /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefPos}\n%%EOF\n`;
+
+    const report = await runForensicScan(new TextEncoder().encode(pdf), 'multi_block.pdf', {
+      mode: 'fast',
+      generators: ['pcg64_normal'],
+      fftArbitraryOffset: false,
+    });
+
+    expect(report.curves.length).toBe(3);
+    const hits = report.curves
+      .filter((c) => c.verdict !== 'no_hit')
+      .map((c) => `${c.bestHit!.seed}@${c.bestHit!.offset}:${c.bestHit!.filter}`)
+      .sort();
+    expect(hits).toEqual(['7@101:raw', '7@1212:raw', '7@1616:ma5']);
+  }, 30000);
 });

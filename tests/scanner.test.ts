@@ -133,4 +133,26 @@ describe('Detrending & PRNG seed scanner (block + FFT + smoothed noise)', () => 
     const det = computeDetrendResiduals(y, mask);
     expect(det.isDegenerate).toBe(true);
   });
+
+  it('Real-world regression (ENGRAM pattern): smoothed candidates never evict a true raw PRNG hit on a piecewise-kinked curve', () => {
+    const n = 100;
+    const zTrue = generateStream('pcg64_normal', 1001, n);
+    const zExtra = generateStream('mt19937_randn', 99999, n); // unsearched orthogonal jitter
+    const y = new Float64Array(n);
+    const mask = new Uint8Array(n).fill(1);
+    for (let t = 0; t < n; t++) {
+      // Sharp piecewise trend (drops steeply on 0..20, then drifts upward on 20..100 -> high expResidual ac1 > 0.85)
+      const trend = t < 20 ? 0.55 - 0.012 * t : 0.31 + 0.002 * (t - 20);
+      y[t] = trend + 0.008 * zTrue[t] + 0.004 * zExtra[t];
+    }
+    const seeds = Array.from({ length: 200 }, (_, i) => 900 + i);
+    const res = scanSeedShard(y, mask, seeds, ['pcg64_normal', 'mt19937_randn'], {
+      fftArbitraryOffset: false,
+    });
+    const rawHits = res.topHits.filter((h) => h.filter === 'raw');
+    expect(rawHits.length).toBeGreaterThan(0);
+    expect(rawHits[0].generator).toBe('pcg64_normal');
+    expect(rawHits[0].seed).toBe(1001);
+    expect(rawHits[0].offset).toBe(0);
+  });
 });

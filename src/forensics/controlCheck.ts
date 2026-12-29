@@ -146,17 +146,30 @@ export function verifyHitWithControls(
     resPure[i] = y[i] - fit.trendOnly[i];
   }
 
-  // For cumulative random walks (filter === 'cumsum'), test in exact i.i.d. first-difference
-  // innovation space (dy - dTrendOnly vs raw PRNG stream) to preserve zero leakage without
-  // Bartlett effective-sample-size collapse.
-  const useDiffInnovation = hit.filter === 'cumsum';
+  // Exact zero-leakage pre-whitening for filtered/correlated noise families:
+  // - cumsum: diff1(resPure) vs raw z (exact i.i.d. innovations, nEff = testVerts)
+  // - ema08/ema09: resPure[i] - alpha*resPure[i-1] vs raw z (exact i.i.d. AR(1) innovations, nEff = testVerts)
+  // - ma3/ma5/ma7/ma9: diff1(resPure) vs diff1(MA_w(z)) (lag-1 autocorr = 0, exact Bartlett factor 1 + 2*(-0.5)^2 = 1.5)
+  const isCumsum = hit.filter === 'cumsum';
+  const isEma = hit.filter === 'ema08' || hit.filter === 'ema09';
+  const isMa = hit.filter.startsWith('ma');
+  const emaAlpha = hit.filter === 'ema08' ? 0.8 : 0.9;
+
   const testVec = new Float64Array(n);
   const testMask = new Uint8Array(n);
   let testVerts = 0;
-  if (useDiffInnovation) {
+  if (isCumsum || isMa) {
     for (let i = 1; i < n; i++) {
       if (mask[i] && mask[i - 1]) {
         testVec[i] = resPure[i] - resPure[i - 1];
+        testMask[i] = 1;
+        testVerts++;
+      }
+    }
+  } else if (isEma) {
+    for (let i = 1; i < n; i++) {
+      if (mask[i] && mask[i - 1]) {
+        testVec[i] = resPure[i] - emaAlpha * resPure[i - 1];
         testMask[i] = 1;
         testVerts++;
       }
@@ -190,9 +203,15 @@ export function verifyHitWithControls(
     for (let i = 0; i < n; i++) if (testMask[i]) targetUnit[i] /= norm;
   }
 
-  const evalFilter = useDiffInnovation ? 'raw' : hit.filter;
+  const buildWhitenedCand = (rawSlice: Float64Array): Float64Array => {
+    if (isCumsum || isEma || hit.filter === 'raw') return rawSlice;
+    const filtered = applyNoiseFilter(rawSlice, hit.filter);
+    const diff = new Float64Array(n);
+    for (let i = 1; i < n; i++) diff[i] = filtered[i] - filtered[i - 1];
+    return diff;
+  };
 
-  // Evaluate controlCount distinct control seeds at the EXACT matched (generator, offset, filter)
+  // Evaluate controlCount distinct control seeds in the EXACT same pre-whitened space
   const controlCorrelations: number[] = [];
   let maxControlR = 0;
   let bestControlSeed = 0;
@@ -201,7 +220,7 @@ export function verifyHitWithControls(
   while (controlCorrelations.length < controlCount) {
     if (s !== hit.seed) {
       const stream = generateStream(hit.generator, s, needLen);
-      const cand = applyNoiseFilter(stream.subarray(hit.offset, needLen), evalFilter);
+      const cand = buildWhitenedCand(stream.subarray(hit.offset, needLen));
       const r = pearsonUnitMasked(targetUnit, cand, testMask);
       controlCorrelations.push(r);
       if (Math.abs(r) > maxControlR) {
@@ -234,30 +253,16 @@ export function verifyHitWithControls(
         ? 1e12
         : 1.0;
 
-  // Bartlett effective sample size adjustment for autocorrelated/filtered noise (MA / EMA)
-  const lag1 = (arr: Float64Array): number => {
-    if (n <= 1) return 0;
-    let m1 = 0; let m2 = 0;
-    for (let i = 0; i < n - 1; i++) { m1 += arr[i]; m2 += arr[i + 1]; }
-    m1 /= n - 1; m2 /= n - 1;
-    let num = 0; let d1 = 0; let d2 = 0;
-    for (let i = 0; i < n - 1; i++) {
-      const a = arr[i] - m1; const b = arr[i + 1] - m2;
-      num += a * b; d1 += a * a; d2 += b * b;
-    }
-    return Math.sqrt(d1 * d2) > 1e-15 ? num / Math.sqrt(d1 * d2) : 0;
-  };
-  let nEff = useDiffInnovation ? testVerts : nVerts;
+  let nEff = testVerts;
   let rTestAbs = Math.abs(fit.rDetrend);
-  if (useDiffInnovation) {
+  if (isCumsum || isEma || isMa) {
     const zTrueRaw = generateStream(hit.generator, hit.seed, needLen).subarray(hit.offset, needLen);
-    rTestAbs = Math.abs(pearsonUnitMasked(targetUnit, zTrueRaw, testMask));
-  } else if (hit.filter !== 'raw') {
-    const zMatch = applyNoiseFilter(generateStream(hit.generator, hit.seed, needLen).subarray(hit.offset, needLen), hit.filter);
-    const rho1 = Math.max(0, Math.min(0.98, lag1(resPure)));
-    const rho2 = Math.max(0, Math.min(0.98, lag1(zMatch)));
-    const prod = rho1 * rho2;
-    nEff = Math.max(4, Math.round(nVerts * ((1 - prod) / (1 + prod))));
+    const zTrueCand = buildWhitenedCand(zTrueRaw);
+    rTestAbs = Math.abs(pearsonUnitMasked(targetUnit, zTrueCand, testMask));
+    if (isMa) {
+      // Exact Bartlett variance inflation for diff1(MA_w): only lag ±w is non-zero with rho_w = -0.5 => factor 1 + 2*(-0.5)^2 = 1.5
+      nEff = Math.max(4, Math.round(testVerts / 1.5));
+    }
   }
 
   // Bonferroni multiple-testing corrected p-value based on zero-leakage detrended/innovation r

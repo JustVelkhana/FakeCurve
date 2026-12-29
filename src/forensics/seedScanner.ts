@@ -174,9 +174,7 @@ function fftRadix2(re: Float64Array, im: Float64Array, inverse: boolean): void {
   }
 }
 
-const TOP_HITS_LIMIT = 12;
-
-function pushHit(topHits: SeedCandidateHit[], hit: SeedCandidateHit, minKeepR: number): void {
+function pushHit(topHits: SeedCandidateHit[], hit: SeedCandidateHit, minKeepR: number, limit: number): void {
   const absR = Math.abs(hit.r);
   if (!Number.isFinite(absR) || absR < minKeepR) return;
   const idx = topHits.findIndex(
@@ -193,10 +191,10 @@ function pushHit(topHits: SeedCandidateHit[], hit: SeedCandidateHit, minKeepR: n
     }
     return;
   }
-  if (topHits.length < TOP_HITS_LIMIT || absR > Math.abs(topHits[topHits.length - 1].r)) {
+  if (topHits.length < limit || absR > Math.abs(topHits[topHits.length - 1].r)) {
     topHits.push(hit);
     topHits.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
-    if (topHits.length > TOP_HITS_LIMIT) topHits.pop();
+    if (topHits.length > limit) topHits.pop();
   }
 }
 
@@ -216,7 +214,8 @@ interface PreparedCurve {
   expUnit?: Float64Array;
   scanSmoothed: boolean;
   minKeepR: number;
-  topHits: SeedCandidateHit[];
+  topRawHits: SeedCandidateHit[];
+  topSmoothHits: SeedCandidateHit[];
   trials: number;
   streamLen: number;
   fftLen: number;
@@ -230,7 +229,7 @@ export function scanSeedShardBatch(
   curves: BatchCurveInput[],
   seeds: number[],
   generators: GeneratorId[],
-  options: { fftArbitraryOffset: boolean; maxBlocks?: number }
+  options: { fftArbitraryOffset: boolean; maxBlocks?: number; smoothBlocks?: number }
 ): BatchScanResult {
   const maxBlocks = options.maxBlocks ?? 6;
   const fftArbitraryOffset = options.fftArbitraryOffset;
@@ -308,7 +307,8 @@ export function scanSeedShardBatch(
       expUnit: expN.ok ? expN.norm : undefined,
       scanSmoothed,
       minKeepR: Math.max(0.32, Math.min(0.60, 4.0 / Math.sqrt(n))),
-      topHits: [],
+      topRawHits: [],
+      topSmoothHits: [],
       trials: 0,
       streamLen,
       fftLen,
@@ -319,8 +319,10 @@ export function scanSeedShardBatch(
     return { hitsByCurve, trialsByCurve };
   }
 
-  const smoothFilters: NoiseFilterId[] = ['ma3', 'ma5', 'ma7', 'ma9', 'ema08', 'ema09', 'cumsum'];
-  const smoothBlocks = Math.min(3, maxBlocks);
+  // Note: cumsum random walks are detected cleanly in i.i.d. innovation space via tgt.kind === 'diff1'
+  // (never scanned in level space where random walks spuriously correlate at |r| ~ 0.85).
+  const smoothFilters: NoiseFilterId[] = ['ma3', 'ma5', 'ma7', 'ma9', 'ema08', 'ema09'];
+  const smoothBlocks = Math.min(options.smoothBlocks ?? 3, maxBlocks);
   const sRe = fftArbitraryOffset ? new Float64Array(maxFftLen) : new Float64Array(0);
   const sIm = fftArbitraryOffset ? new Float64Array(maxFftLen) : new Float64Array(0);
   const winNorm = fftArbitraryOffset ? new Float64Array(maxStreamLen) : new Float64Array(0);
@@ -382,7 +384,7 @@ export function scanSeedShardBatch(
             if (bestAbs >= pc.minKeepR) {
               const exactR = pearsonWithUnitTarget(tgt.unit, tgt.mask, stream, bestOff);
               pushHit(
-                pc.topHits,
+                pc.topRawHits,
                 {
                   generator: gen,
                   seed,
@@ -393,7 +395,8 @@ export function scanSeedShardBatch(
                   r: exactR,
                   sign: exactR >= 0 ? 1 : -1,
                 },
-                pc.minKeepR
+                pc.minKeepR,
+                8
               );
             }
           }
@@ -406,7 +409,7 @@ export function scanSeedShardBatch(
               const r = pearsonWithUnitTarget(tgt.unit, tgt.mask, stream, off);
               if (Math.abs(r) >= pc.minKeepR) {
                 pushHit(
-                  pc.topHits,
+                  pc.topRawHits,
                   {
                     generator: gen,
                     seed,
@@ -417,7 +420,8 @@ export function scanSeedShardBatch(
                     r,
                     sign: r >= 0 ? 1 : -1,
                   },
-                  pc.minKeepR
+                  pc.minKeepR,
+                  8
                 );
               }
             }
@@ -435,7 +439,7 @@ export function scanSeedShardBatch(
               const r = pearsonWithUnitTarget(pc.expUnit, pc.mask, filtered, 0);
               if (Math.abs(r) >= pc.minKeepR) {
                 pushHit(
-                  pc.topHits,
+                  pc.topSmoothHits,
                   {
                     generator: gen,
                     seed,
@@ -445,7 +449,8 @@ export function scanSeedShardBatch(
                     r,
                     sign: r >= 0 ? 1 : -1,
                   },
-                  pc.minKeepR
+                  pc.minKeepR,
+                  4
                 );
               }
             }
@@ -456,7 +461,10 @@ export function scanSeedShardBatch(
   }
 
   for (const pc of prepared) {
-    hitsByCurve[pc.id] = pc.topHits;
+    const combined = [...pc.topRawHits, ...pc.topSmoothHits].sort(
+      (a, b) => Math.abs(b.r) - Math.abs(a.r)
+    );
+    hitsByCurve[pc.id] = combined;
     trialsByCurve[pc.id] = pc.trials;
   }
   return { hitsByCurve, trialsByCurve };
@@ -467,7 +475,7 @@ export function scanSeedShard(
   mask: Uint8Array,
   seeds: number[],
   generators: GeneratorId[],
-  options: { fftArbitraryOffset: boolean; maxBlocks?: number }
+  options: { fftArbitraryOffset: boolean; maxBlocks?: number; smoothBlocks?: number }
 ): ScanShardResult {
   const res = scanSeedShardBatch(
     [{ id: 'single', yNorm: y, presentMask: mask }],
