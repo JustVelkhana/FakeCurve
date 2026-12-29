@@ -142,25 +142,55 @@ export function verifyHitWithControls(
 
   // Zero-leakage pure-trend residual (fit.trendOnly never used hit.seed)
   const resPure = new Float64Array(n);
-  let meanPure = 0;
   for (let i = 0; i < n; i++) {
     resPure[i] = y[i] - fit.trendOnly[i];
-    if (mask[i]) meanPure += resPure[i];
   }
-  meanPure /= Math.max(nVerts, 1);
+
+  // For cumulative random walks (filter === 'cumsum'), test in exact i.i.d. first-difference
+  // innovation space (dy - dTrendOnly vs raw PRNG stream) to preserve zero leakage without
+  // Bartlett effective-sample-size collapse.
+  const useDiffInnovation = hit.filter === 'cumsum';
+  const testVec = new Float64Array(n);
+  const testMask = new Uint8Array(n);
+  let testVerts = 0;
+  if (useDiffInnovation) {
+    for (let i = 1; i < n; i++) {
+      if (mask[i] && mask[i - 1]) {
+        testVec[i] = resPure[i] - resPure[i - 1];
+        testMask[i] = 1;
+        testVerts++;
+      }
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      if (mask[i]) {
+        testVec[i] = resPure[i];
+        testMask[i] = 1;
+        testVerts++;
+      }
+    }
+  }
+
+  let meanTest = 0;
+  for (let i = 0; i < n; i++) {
+    if (testMask[i]) meanTest += testVec[i];
+  }
+  meanTest /= Math.max(testVerts, 1);
   let norm2 = 0;
   const targetUnit = new Float64Array(n);
   for (let i = 0; i < n; i++) {
-    if (mask[i]) {
-      const d = resPure[i] - meanPure;
+    if (testMask[i]) {
+      const d = testVec[i] - meanTest;
       targetUnit[i] = d;
       norm2 += d * d;
     }
   }
   const norm = Math.sqrt(norm2);
   if (norm > 1e-15) {
-    for (let i = 0; i < n; i++) if (mask[i]) targetUnit[i] /= norm;
+    for (let i = 0; i < n; i++) if (testMask[i]) targetUnit[i] /= norm;
   }
+
+  const evalFilter = useDiffInnovation ? 'raw' : hit.filter;
 
   // Evaluate controlCount distinct control seeds at the EXACT matched (generator, offset, filter)
   const controlCorrelations: number[] = [];
@@ -171,8 +201,8 @@ export function verifyHitWithControls(
   while (controlCorrelations.length < controlCount) {
     if (s !== hit.seed) {
       const stream = generateStream(hit.generator, s, needLen);
-      const cand = applyNoiseFilter(stream.subarray(hit.offset, needLen), hit.filter);
-      const r = pearsonUnitMasked(targetUnit, cand, mask);
+      const cand = applyNoiseFilter(stream.subarray(hit.offset, needLen), evalFilter);
+      const r = pearsonUnitMasked(targetUnit, cand, testMask);
       controlCorrelations.push(r);
       if (Math.abs(r) > maxControlR) {
         maxControlR = Math.abs(r);
@@ -204,8 +234,9 @@ export function verifyHitWithControls(
         ? 1e12
         : 1.0;
 
-  // Bartlett effective sample size adjustment for autocorrelated/filtered noise
+  // Bartlett effective sample size adjustment for autocorrelated/filtered noise (MA / EMA)
   const lag1 = (arr: Float64Array): number => {
+    if (n <= 1) return 0;
     let m1 = 0; let m2 = 0;
     for (let i = 0; i < n - 1; i++) { m1 += arr[i]; m2 += arr[i + 1]; }
     m1 /= n - 1; m2 /= n - 1;
@@ -216,8 +247,12 @@ export function verifyHitWithControls(
     }
     return Math.sqrt(d1 * d2) > 1e-15 ? num / Math.sqrt(d1 * d2) : 0;
   };
-  let nEff = nVerts;
-  if (hit.filter !== 'raw') {
+  let nEff = useDiffInnovation ? testVerts : nVerts;
+  let rTestAbs = Math.abs(fit.rDetrend);
+  if (useDiffInnovation) {
+    const zTrueRaw = generateStream(hit.generator, hit.seed, needLen).subarray(hit.offset, needLen);
+    rTestAbs = Math.abs(pearsonUnitMasked(targetUnit, zTrueRaw, testMask));
+  } else if (hit.filter !== 'raw') {
     const zMatch = applyNoiseFilter(generateStream(hit.generator, hit.seed, needLen).subarray(hit.offset, needLen), hit.filter);
     const rho1 = Math.max(0, Math.min(0.98, lag1(resPure)));
     const rho2 = Math.max(0, Math.min(0.98, lag1(zMatch)));
@@ -225,10 +260,9 @@ export function verifyHitWithControls(
     nEff = Math.max(4, Math.round(nVerts * ((1 - prod) / (1 + prod))));
   }
 
-  // Bonferroni multiple-testing corrected p-value based on zero-leakage detrended r
-  const rDetAbs = Math.abs(fit.rDetrend);
+  // Bonferroni multiple-testing corrected p-value based on zero-leakage detrended/innovation r
   const rExAbs = Math.abs(fit.rExact);
-  const pRaw = pearsonPValue(rDetAbs, nEff);
+  const pRaw = pearsonPValue(rTestAbs, nEff);
   const safeTrials = Math.max(1, trialsEvaluated);
   const pAdj = Math.min(1.0, pRaw * safeTrials);
 
@@ -237,12 +271,12 @@ export function verifyHitWithControls(
   if (nVerts >= 25) {
     if (
       pAdj < 1e-12 &&
-      (rExAbs >= 0.95 || rDetAbs >= 0.85) &&
+      (rExAbs >= 0.95 || rTestAbs >= 0.85) &&
       nextSeedMseRatio >= 25 &&
-      rDetAbs > maxControlR + 0.25
+      rTestAbs > maxControlR + 0.25
     ) {
       verdict = 'confirmed_synthetic';
-    } else if (pAdj < 1e-4 && rDetAbs > maxControlR + 0.15) {
+    } else if (pAdj < 1e-4 && rTestAbs > maxControlR + 0.15) {
       verdict = 'suspicious_stream';
     }
   }

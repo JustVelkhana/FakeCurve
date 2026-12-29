@@ -4,6 +4,8 @@ import { generateStream } from '../src/prng/index.ts';
 import { scanSeedShard } from '../src/forensics/seedScanner.ts';
 import { fitFormulaForHit } from '../src/forensics/formulaFitter.ts';
 import { verifyHitWithControls } from '../src/forensics/controlCheck.ts';
+import { generateMinimalPythonCode } from '../src/forensics/codegen.ts';
+import type { ExtractedCurve } from '../src/pdf/types.ts';
 
 function honestNoise(tag: string, n: number): Float64Array {
   const out = new Float64Array(n);
@@ -131,5 +133,73 @@ describe('Formula recovery, control-seed validation & Bonferroni verdict engine'
     const fit = fitFormulaForHit(y, mask, hit, 60.0);
     const ver = verifyHitWithControls(y, mask, hit, fit, 1000, 300);
     expect(ver.verdict).toBe('no_hit');
+  });
+
+  it('Review fix: confirms cumsum random walk MT19937(42), emits np.cumsum in Python, and rejects honest random walk', () => {
+    const n = 200;
+    const z = generateStream('mt19937_randn', 42, n);
+    const y = new Float64Array(n);
+    const mask = new Uint8Array(n).fill(1);
+    let acc = 0;
+    for (let t = 0; t < n; t++) {
+      acc += z[t];
+      y[t] = 0.5 + 0.02 * acc;
+    }
+
+    const scan = scanSeedShard(y, mask, Array.from({ length: 60 }, (_, i) => i), ['mt19937_randn'], {
+      fftArbitraryOffset: false,
+    });
+    expect(scan.topHits.length).toBeGreaterThan(0);
+    const hit = scan.topHits[0];
+    expect(hit.seed).toBe(42);
+    expect(hit.filter).toBe('cumsum');
+
+    const fit = fitFormulaForHit(y, mask, hit, 70.0);
+    const ver = verifyHitWithControls(y, mask, hit, fit, scan.trialsEvaluated, 500);
+    expect(ver.verdict).toBe('confirmed_synthetic');
+    expect(ver.pAdj).toBeLessThan(1e-12);
+
+    const dummyCurve: ExtractedCurve = {
+      id: 'rw_1', page: 1, subplotIndex: 1, label: 'Page 1 #1',
+      strokeRgb: [0, 0, 0], strokeHex: '#000000', rawPoints: [[0, 0]],
+      nVerts: n, gridLength: n, gridError: 0, yNorm: y, presentMask: mask,
+      axisBoxPt: { x0: 0, y0: 0, x1: 100, y1: 70, widthPt: 100, heightPt: 70 },
+    };
+    const py = generateMinimalPythonCode([{ curve: dummyCurve, bestHit: hit, fit, verification: ver, verdict: ver.verdict }], 'rw.pdf');
+    expect(py).toContain('np.cumsum');
+
+    // Honest SHA-256 random walk must NOT trigger a false positive
+    const zHonest = honestNoise('honest_rw', n);
+    const yHonest = new Float64Array(n);
+    let accH = 0;
+    for (let t = 0; t < n; t++) {
+      accH += zHonest[t];
+      yHonest[t] = 0.5 + 0.02 * accH;
+    }
+    const scanH = scanSeedShard(yHonest, mask, Array.from({ length: 60 }, (_, i) => i), ['mt19937_randn'], {
+      fftArbitraryOffset: false,
+    });
+    if (scanH.topHits.length > 0) {
+      const hHit = scanH.topHits[0];
+      const hFit = fitFormulaForHit(yHonest, mask, hHit, 70.0);
+      const hVer = verifyHitWithControls(yHonest, mask, hHit, hFit, scanH.trialsEvaluated, 300);
+      expect(hVer.verdict).toBe('no_hit');
+    }
+  });
+
+  it('Review fix: snapNearClean does not degrade RMS beyond guard on non-round tau=30.4', () => {
+    const n = 200;
+    const z = generateStream('mt19937_randn', 43, n);
+    const y = new Float64Array(n);
+    const mask = new Uint8Array(n).fill(1);
+    for (let t = 0; t < n; t++) {
+      y[t] = 0.04 + 0.52 * Math.exp(-t / 30.4) + 0.003 * z[t];
+    }
+    const hit = scanSeedShard(y, mask, [43], ['mt19937_randn'], { fftArbitraryOffset: false }).topHits[0];
+    const fit = fitFormulaForHit(y, mask, hit, 68.0);
+    expect(fit.kind).toBe('exp');
+    expect(fit.rmsNorm).toBeLessThan(1e-5);
+    // 30.4 is within 1.5% of 30, but snapping tau -> 30 causes RMS ~2e-3 >> 5e-5!
+    expect(Math.abs(fit.cleanParams.tau - 30.4)).toBeLessThan(0.05);
   });
 });

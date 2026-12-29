@@ -155,7 +155,7 @@ export class NumPyPCG64 {
       yy = -Math.log(1.0 - this.nextDouble());
     } while (yy + yy < xx * xx);
     const val = ZIG_NOR_R + xx;
-    return sign !== 0n ? val : -val;
+    return sign !== 0n ? -val : val;
   }
 
   nextStandardNormal(): number {
@@ -170,7 +170,8 @@ export class NumPyPCG64 {
         return sign !== 0n ? -x : x;
       }
       if (idx === 0) {
-        return this.normalTail(sign);
+        // NumPy distributions.c uses bit 17 of the raw uint64 ((r >> 9) & 1 after r >>= 8) for tail sign
+        return this.normalTail((r >> 9n) & 0x1n);
       }
       const fHi = idx === 1 ? 1.0 : FI_DOUBLE[idx - 1];
       const fLo = FI_DOUBLE[idx];

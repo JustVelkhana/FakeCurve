@@ -268,4 +268,59 @@ describe('FakeCurve minimalist bilingual UI', () => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
   });
+
+  it('Review Focus: rapid second PDF selection aborts in-flight scan and surfaces mixed rasterImagePages warning', async () => {
+    let firstSignal: AbortSignal | undefined;
+    let callCount = 0;
+    const mixedReport: FullScanReport = {
+      ...makeConfirmedReport(),
+      overallVerdict: 'no_hit',
+      curves: [],
+      reuseMatches: [],
+      extraction: {
+        numPages: 3,
+        scannedPages: [1, 2, 3],
+        curves: [],
+        rasterOnlyPages: [],
+        rasterImagePages: [{ page: 3, imageCount: 2 }],
+        warnings: ['Pages [3] contain embedded raster images'],
+      },
+      minimalPythonCode: '# No hits',
+    };
+
+    const scanMock = vi.fn(
+      (
+        _data: Uint8Array,
+        _filename: string,
+        _options: ScanOptions,
+        _onProgress?: (p: ScanProgress) => void,
+        signal?: AbortSignal
+      ) => {
+        callCount++;
+        if (callCount === 1) {
+          firstSignal = signal;
+          return new Promise<FullScanReport>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new DOMException('Scan cancelled', 'AbortError')));
+          });
+        }
+        return Promise.resolve(mixedReport);
+      }
+    );
+
+    const { container } = render(<App runScan={scanMock} />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('first.pdf')] } });
+    fireEvent.click(screen.getByRole('button', { name: /开始扫描/ }));
+    await screen.findByRole('button', { name: /取消/ });
+
+    // Rapidly pick a second PDF while first is still running -> must abort first scan!
+    fireEvent.change(input, { target: { files: [makeFakePdfFile('second.pdf')] } });
+    expect(firstSignal?.aborted).toBe(true);
+
+    // Scan second PDF -> surfaces mixed rasterImagePages warning for page 3
+    fireEvent.click(screen.getByRole('button', { name: /开始扫描/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId('raster-warning')).toHaveTextContent('3');
+    });
+  });
 });

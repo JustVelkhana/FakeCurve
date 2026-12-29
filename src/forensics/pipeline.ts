@@ -1,10 +1,9 @@
 import { extractPdfCurves } from '../pdf/extractor.ts';
 import { buildSeedList } from '../prng/index.ts';
 import { fitFormulaForHit } from './formulaFitter.ts';
-import { verifyHitWithControls } from './controlCheck.ts';
 import { detectCrossCurveReuse } from './crossCurve.ts';
 import { generateMinimalPythonCode } from './codegen.ts';
-import { runSeedScanPool } from '../worker/pool.ts';
+import { runSeedScanPool, verifyHitWithControlsPool } from '../worker/pool.ts';
 import type { AnalyzedCurve, FullScanReport, ScanOptions } from './types.ts';
 
 export interface ScanProgress {
@@ -97,14 +96,18 @@ export async function runForensicScan(
     // Evaluate top 2 candidate hits (in case a slightly better-fitting trend beats a noisy top-1 hit)
     const toCheck = hits.slice(0, 2);
     for (const hit of toCheck) {
+      if (signal?.aborted) {
+        throw new DOMException('Scan cancelled', 'AbortError');
+      }
       const fit = fitFormulaForHit(curve.yNorm, curve.presentMask, hit, curve.axisBoxPt.heightPt);
-      const verification = verifyHitWithControls(
+      const verification = await verifyHitWithControlsPool(
         curve.yNorm,
         curve.presentMask,
         hit,
         fit,
         trials,
-        controlCount
+        controlCount,
+        signal
       );
 
       const rank = (v: AnalyzedCurve['verdict']) =>

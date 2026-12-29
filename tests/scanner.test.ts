@@ -110,4 +110,27 @@ describe('Detrending & PRNG seed scanner (block + FFT + smoothed noise)', () => 
     const rPure = scanSeedShard(noiseless, mask, [0, 1, 42], ['mt19937_randn'], { fftArbitraryOffset: false });
     expect(rPure.topHits).toEqual([]);
   });
+
+  it('Review fix: FFT arbitrary-offset mode handles N=2100 (>2048) without RangeError or NaN', () => {
+    const n = 2100;
+    const z = generateStream('mt19937_randn', 9, n + 100);
+    const y = new Float64Array(n);
+    const mask = new Uint8Array(n).fill(1);
+    for (let t = 0; t < n; t++) {
+      y[t] = 0.2 + 0.5 * Math.exp(-t / 400) + 0.01 * z[t];
+    }
+    const res = scanSeedShard(y, mask, [8, 9, 10], ['mt19937_randn'], { fftArbitraryOffset: true });
+    expect(res.topHits.length).toBeGreaterThan(0);
+    expect(res.topHits[0].seed).toBe(9);
+    expect(Number.isFinite(res.topHits[0].r)).toBe(true);
+    expect(Math.abs(res.topHits[0].r)).toBeGreaterThan(0.95);
+  });
+
+  it('Review fix: NaN values in curve input are treated as degenerate without propagating NaN', () => {
+    const y = new Float64Array(60).fill(0.5);
+    y[10] = Number.NaN;
+    const mask = new Uint8Array(60).fill(1);
+    const det = computeDetrendResiduals(y, mask);
+    expect(det.isDegenerate).toBe(true);
+  });
 });

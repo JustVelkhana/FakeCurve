@@ -38,6 +38,7 @@ export interface UiStrings {
   downloadMd: string;
   rasterWarningTitle: string;
   rasterWarningBody: (pages: number[]) => string;
+  mixedRasterWarningBody: (pages: number[]) => string;
   sectionFlagged: string;
   sectionReuse: string;
   sectionCode: string;
@@ -104,6 +105,8 @@ export const STRINGS: Record<Lang, UiStrings> = {
     rasterWarningTitle: '位图页提示',
     rasterWarningBody: (pages) =>
       `第 ${pages.join(', ')} 页仅检测到 PNG/JPEG 位图而无矢量曲线。v1 版本仅分析矢量路径，未对位图曲线进行像素追踪。`,
+    mixedRasterWarningBody: (pages) =>
+      `第 ${pages.join(', ')} 页除矢量曲线外还包含嵌入 PNG/JPEG 位图，其中的位图曲线未在 v1 中进行像素追踪。`,
     sectionFlagged: '随机种子命中证据',
     sectionReuse: '跨图 / 跨子图复制与平移',
     sectionCode: '最小复现画图代码（Python）',
@@ -169,6 +172,8 @@ export const STRINGS: Record<Lang, UiStrings> = {
     rasterWarningTitle: 'Raster-image pages noticed',
     rasterWarningBody: (pages) =>
       `Pages [${pages.join(', ')}] contain PNG/JPEG raster images with no vector paths. Bitmap curve tracing is not covered in v1.`,
+    mixedRasterWarningBody: (pages) =>
+      `Pages [${pages.join(', ')}] contain embedded PNG/JPEG raster images alongside vector paths; bitmap-only plots on these pages are not covered in v1.`,
     sectionFlagged: 'Flagged PRNG Evidence',
     sectionReuse: 'Cross-Figure Reuse & Shifts',
     sectionCode: 'Minimal Reproduction Code (Python)',

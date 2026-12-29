@@ -575,13 +575,94 @@ export function fitFormulaForHit(
   const rExact = pearsonMasked(noiseJoint, z, mask);
   const rDetrend = pearsonMasked(resPure, z, mask);
 
-  // Produce snapped cleanParams for human-readable reproduction code
-  const cleanParams: Record<string, number> = {};
+  // Produce RMS-guarded cleanParams for human-readable reproduction code:
+  // only accept a snapped value if RMS increase is < 5e-5 and <= 20% (with 5e-6 floor for ultra-exact fits).
+  const evalSnappedRms = (candParams: Record<string, number>): number => {
+    if (best.kind === 'stream_only') return rmsNorm;
+    const fakeFit: FittedFormula = {
+      kind: best.kind,
+      params: candParams,
+      cleanParams: candParams,
+      sigma: best.sigma,
+      rmsNorm,
+      maxNorm,
+      rmsPt: rmsNorm * heightPt,
+      maxPt: maxNorm * heightPt,
+      predicted: best.pred,
+      trendOnly: best.trendOnly,
+      rExact,
+      rDetrend,
+    };
+    const basis = buildTrendBasisForFit(fakeFit, n);
+    const ols = olsMasked([...basis, z], y, mask);
+    if (!ols) return Infinity;
+    // Also check direct evaluation with candidate linear params (c, a, d, phi) when snapping them
+    if (best.kind === 'linear') {
+      let sse = 0;
+      for (let i = 0; i < n; i++) {
+        if (!mask[i]) continue;
+        const p = (candParams.c ?? 0) + (candParams.a ?? 0) * i + best.sigma * z[i];
+        const e = y[i] - p;
+        sse += e * e;
+      }
+      return Math.sqrt(sse / Math.max(nVerts, 1));
+    }
+    if (best.kind === 'exp') {
+      const tau = candParams.tau || 30;
+      let sse = 0;
+      for (let i = 0; i < n; i++) {
+        if (!mask[i]) continue;
+        const p = (candParams.c ?? 0) + (candParams.a ?? 0) * Math.exp(-i / tau) + best.sigma * z[i];
+        const e = y[i] - p;
+        sse += e * e;
+      }
+      return Math.sqrt(sse / Math.max(nVerts, 1));
+    }
+    if (best.kind === 'exp_damped_sin') {
+      const tau = candParams.tau || 30;
+      const tauS = candParams.tau_s || 50;
+      const w = candParams.w || 0.3;
+      const phi = candParams.phi ?? 0;
+      let sse = 0;
+      for (let i = 0; i < n; i++) {
+        if (!mask[i]) continue;
+        const p =
+          (candParams.c ?? 0) +
+          (candParams.a ?? 0) * Math.exp(-i / tau) +
+          (candParams.d ?? 0) * Math.exp(-i / tauS) * Math.sin(w * i + phi) +
+          best.sigma * z[i];
+        const e = y[i] - p;
+        sse += e * e;
+      }
+      return Math.sqrt(sse / Math.max(nVerts, 1));
+    }
+    if (best.kind === 'logistic') {
+      const t0 = candParams.t0 ?? n * 0.4;
+      const k = candParams.k ?? n * 0.1;
+      const safeK = Math.abs(k) < 1e-4 ? (k >= 0 ? 1e-4 : -1e-4) : k;
+      let sse = 0;
+      for (let i = 0; i < n; i++) {
+        if (!mask[i]) continue;
+        const arg = -(i - t0) / safeK;
+        const sig = arg > 50 ? 0 : arg < -50 ? 1 : 1 / (1 + Math.exp(arg));
+        const p = (candParams.c ?? 0) + (candParams.a ?? 0) * sig + best.sigma * z[i];
+        const e = y[i] - p;
+        sse += e * e;
+      }
+      return Math.sqrt(sse / Math.max(nVerts, 1));
+    }
+    return Math.sqrt(ols.sse / Math.max(nVerts, 1));
+  };
+
+  const cleanParams: Record<string, number> = { ...best.params };
+  const maxAllowedRms = Math.min(rmsNorm + 5e-5, Math.max(rmsNorm * 1.2, 5e-6));
   for (const [k, v] of Object.entries(best.params)) {
-    if (k === 'phi' && Math.abs(v) < 0.05) {
-      cleanParams[k] = 0;
-    } else {
-      cleanParams[k] = snapNearClean(v);
+    const snapped = k === 'phi' && Math.abs(v) < 0.05 ? 0 : snapNearClean(v);
+    if (snapped === v) continue;
+    const trial = { ...cleanParams, [k]: snapped };
+    const snappedRms = evalSnappedRms(trial);
+    if (snappedRms <= maxAllowedRms && snappedRms - rmsNorm < 5e-5) {
+      cleanParams[k] = snapped;
     }
   }
 

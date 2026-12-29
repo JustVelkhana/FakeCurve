@@ -70,6 +70,42 @@ describe('PDF.js vector curve extractor, axis detector & grid resampler', () => 
     await expect(extractPdfCurves(garbage)).rejects.toThrow(/PDF/i);
   });
 
+  it('Review Focus: handles empty-drawing valid PDF cleanly and surfaces mixed rasterImagePages in warnings', async () => {
+    // Minimal valid 1-page blank PDF
+    const blankPdfStr = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '183',
+      '%%EOF',
+    ].join('\n');
+    const blankBytes = new TextEncoder().encode(blankPdfStr);
+    const blankRes = await extractPdfCurves(blankBytes);
+    expect(blankRes.numPages).toBe(1);
+    expect(blankRes.curves).toEqual([]);
+    expect(blankRes.rasterOnlyPages).toEqual([]);
+
+    // Minimal encrypted PDF header (/Encrypt dictionary) -> fails cleanly with descriptive PDF error
+    const encPdfStr = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [] /Count 0 >> endobj',
+      '3 0 obj << /Filter /Standard /V 1 /R 2 /O (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) /U (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) /P -4 >> endobj',
+      'trailer << /Root 1 0 R /Encrypt 3 0 R >>',
+      '%%EOF',
+    ].join('\n');
+    await expect(extractPdfCurves(new TextEncoder().encode(encPdfStr))).rejects.toThrow(/PDF|password|encrypt/i);
+  });
+
   it.skipIf(!fs.existsSync(REAL_SAGA_PDF))(
     'local real-PDF check: extracts all 12 solid SAGA SAD curves from SAGA_ Charles_Ling.pdf pp. 21-22',
     async () => {

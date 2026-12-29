@@ -1,15 +1,17 @@
 /// <reference lib="webworker" />
-import { generateStream, type GeneratorId } from '../prng/index.ts';
-import { computeDetrendResiduals } from '../forensics/detrend.ts';
-import { applyNoiseFilter, type NoiseFilterId, type SeedCandidateHit } from '../forensics/seedScanner.ts';
+import type { GeneratorId } from '../prng/index.ts';
+import {
+  scanSeedShardBatch,
+  type BatchCurveInput,
+  type SeedCandidateHit,
+} from '../forensics/seedScanner.ts';
+import type { FittedFormula } from '../forensics/formulaFitter.ts';
+import { verifyHitWithControls, type ControlVerification } from '../forensics/controlCheck.ts';
 
-export interface WorkerCurvePayload {
-  id: string;
-  yNorm: Float64Array;
-  presentMask: Uint8Array;
-}
+export type WorkerCurvePayload = BatchCurveInput;
 
-export interface WorkerShardRequest {
+export interface WorkerScanRequest {
+  type: 'scan';
   shardId: number;
   curves: WorkerCurvePayload[];
   seeds: number[];
@@ -18,355 +20,73 @@ export interface WorkerShardRequest {
   maxBlocks: number;
 }
 
-export interface WorkerShardResponse {
+export interface WorkerVerifyRequest {
+  type: 'verify';
+  jobId: number;
+  y: Float64Array;
+  mask: Uint8Array;
+  hit: SeedCandidateHit;
+  fit: FittedFormula;
+  trialsEvaluated: number;
+  controlCount: number;
+}
+
+export type WorkerRequest = WorkerScanRequest | WorkerVerifyRequest;
+
+export interface WorkerScanResponse {
+  type: 'scan';
   shardId: number;
   hitsByCurve: Record<string, SeedCandidateHit[]>;
   trialsByCurve: Record<string, number>;
 }
 
-interface PreparedTarget {
-  kind: 'sg' | 'exp' | 'diff1';
-  unit: Float64Array;
-  mask: Uint8Array;
-  fftRe?: Float64Array;
-  fftIm?: Float64Array;
+export interface WorkerVerifyResponse {
+  type: 'verify';
+  jobId: number;
+  verification: ControlVerification;
 }
 
-interface PreparedCurve {
-  id: string;
-  n: number;
-  mask: Uint8Array;
-  targets: PreparedTarget[];
-  expUnit?: Float64Array;
-  scanSmoothed: boolean;
-  minKeepR: number;
-  topHits: SeedCandidateHit[];
-  trials: number;
-  streamLen: number;
-  fftLen: number;
+export type WorkerResponse = WorkerScanResponse | WorkerVerifyResponse;
+
+export function runShardBatch(req: WorkerScanRequest): WorkerScanResponse {
+  const res = scanSeedShardBatch(req.curves, req.seeds, req.generators, {
+    fftArbitraryOffset: req.fftArbitraryOffset,
+    maxBlocks: req.maxBlocks,
+  });
+  return {
+    type: 'scan',
+    shardId: req.shardId,
+    hitsByCurve: res.hitsByCurve,
+    trialsByCurve: res.trialsByCurve,
+  };
 }
 
-function normalizeMasked(vec: Float64Array, mask: Uint8Array): { norm: Float64Array; ok: boolean } {
-  const n = vec.length;
-  let sum = 0;
-  let cnt = 0;
-  for (let i = 0; i < n; i++) {
-    if (mask[i]) { sum += vec[i]; cnt++; }
-  }
-  const out = new Float64Array(n);
-  if (cnt < 5) return { norm: out, ok: false };
-  const mean = sum / cnt;
-  let s2 = 0;
-  for (let i = 0; i < n; i++) {
-    if (mask[i]) {
-      const d = vec[i] - mean;
-      out[i] = d;
-      s2 += d * d;
-    }
-  }
-  const denom = Math.sqrt(s2);
-  if (denom < 1e-12) return { norm: out, ok: false };
-  for (let i = 0; i < n; i++) if (mask[i]) out[i] /= denom;
-  return { norm: out, ok: true };
-}
-
-function pearsonWithUnit(targetUnit: Float64Array, mask: Uint8Array, cand: Float64Array, offset: number): number {
-  const n = targetUnit.length;
-  let sum = 0;
-  let cnt = 0;
-  for (let i = 0; i < n; i++) {
-    if (mask[i]) { sum += cand[offset + i]; cnt++; }
-  }
-  const mean = sum / cnt;
-  let dot = 0;
-  let s2 = 0;
-  for (let i = 0; i < n; i++) {
-    if (mask[i]) {
-      const d = cand[offset + i] - mean;
-      dot += targetUnit[i] * d;
-      s2 += d * d;
-    }
-  }
-  const denom = Math.sqrt(s2);
-  return denom > 1e-12 ? dot / denom : 0;
-}
-
-function fftRadix2(re: Float64Array, im: Float64Array, inverse: boolean): void {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      let t = re[i]; re[i] = re[j]; re[j] = t;
-      t = im[i]; im[i] = im[j]; im[j] = t;
-    }
-  }
-  const sign = inverse ? 1 : -1;
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (sign * 2 * Math.PI) / len;
-    const wlenRe = Math.cos(ang);
-    const wlenIm = Math.sin(ang);
-    const half = len >> 1;
-    for (let i = 0; i < n; i += len) {
-      let wRe = 1;
-      let wIm = 0;
-      for (let j = 0; j < half; j++) {
-        const uRe = re[i + j];
-        const uIm = im[i + j];
-        const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
-        const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
-        re[i + j] = uRe + vRe;
-        im[i + j] = uIm + vIm;
-        re[i + j + half] = uRe - vRe;
-        im[i + j + half] = uIm - vIm;
-        const nextWRe = wRe * wlenRe - wIm * wlenIm;
-        wIm = wRe * wlenIm + wIm * wlenRe;
-        wRe = nextWRe;
-      }
-    }
-  }
-  if (inverse) {
-    for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
-  }
-}
-
-function pushHit(topHits: SeedCandidateHit[], hit: SeedCandidateHit, minKeepR: number): void {
-  const absR = Math.abs(hit.r);
-  if (!Number.isFinite(absR) || absR < minKeepR) return;
-  const idx = topHits.findIndex(
-    (h) =>
-      h.generator === hit.generator &&
-      h.seed === hit.seed &&
-      h.offset === hit.offset &&
-      h.filter === hit.filter
-  );
-  if (idx >= 0) {
-    if (absR > Math.abs(topHits[idx].r)) {
-      topHits[idx] = hit;
-      topHits.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
-    }
-    return;
-  }
-  if (topHits.length < 10 || absR > Math.abs(topHits[topHits.length - 1].r)) {
-    topHits.push(hit);
-    topHits.sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
-    if (topHits.length > 10) topHits.pop();
-  }
-}
-
-/**
- * Multi-curve batched shard scanner: generates each (generator, seed) PRNG stream ONCE
- * and evaluates it against every curve in the PDF simultaneously (10–20x speedup!).
- */
-export function runShardBatch(req: WorkerShardRequest): WorkerShardResponse {
-  const { curves, seeds, generators, fftArbitraryOffset, maxBlocks } = req;
-  const prepared: PreparedCurve[] = [];
-  let maxStreamLen = 0;
-  let maxFftLen = 0;
-
-  for (const c of curves) {
-    const n = c.yNorm.length;
-    if (n < 15) continue;
-    const det = computeDetrendResiduals(c.yNorm, c.presentMask);
-    if (det.isDegenerate) continue;
-
-    const targets: PreparedTarget[] = [];
-    const sgN = normalizeMasked(det.sgResidual, c.presentMask);
-    if (sgN.ok) targets.push({ kind: 'sg', unit: sgN.norm, mask: c.presentMask });
-    const expN = normalizeMasked(det.expResidual, c.presentMask);
-    if (expN.ok) targets.push({ kind: 'exp', unit: expN.norm, mask: c.presentMask });
-    const scanSmoothed = det.ac1 > 0.35;
-    if (scanSmoothed) {
-      const dMask = new Uint8Array(c.presentMask);
-      dMask[0] = 0;
-      const d1N = normalizeMasked(det.diff1Residual, dMask);
-      if (d1N.ok) targets.push({ kind: 'diff1', unit: d1N.norm, mask: dMask });
-    }
-    if (targets.length === 0) continue;
-
-    const streamLen = fftArbitraryOffset
-      ? Math.max(800, Math.min(2048, maxBlocks * n))
-      : maxBlocks * n;
-    if (streamLen > maxStreamLen) maxStreamLen = streamLen;
-
-    let fftLen = 1;
-    if (fftArbitraryOffset) {
-      while (fftLen < streamLen + n) fftLen <<= 1;
-      if (fftLen > maxFftLen) maxFftLen = fftLen;
-      const allOnes = new Uint8Array(n).fill(1);
-      for (const tgt of targets) {
-        const raw = tgt.kind === 'sg' ? det.sgResidual : tgt.kind === 'exp' ? det.expResidual : det.diff1Residual;
-        const fn = normalizeMasked(raw, allOnes);
-        if (fn.ok) {
-          const tRe = new Float64Array(fftLen);
-          const tIm = new Float64Array(fftLen);
-          tRe.set(fn.norm);
-          fftRadix2(tRe, tIm, false);
-          tgt.fftRe = tRe;
-          tgt.fftIm = tIm;
-        }
-      }
-    }
-
-    prepared.push({
-      id: c.id,
-      n,
-      mask: c.presentMask,
-      targets,
-      expUnit: expN.ok ? expN.norm : undefined,
-      scanSmoothed,
-      minKeepR: Math.max(0.32, Math.min(0.60, 4.0 / Math.sqrt(n))),
-      topHits: [],
-      trials: 0,
-      streamLen,
-      fftLen,
-    });
-  }
-
-  const hitsByCurve: Record<string, SeedCandidateHit[]> = {};
-  const trialsByCurve: Record<string, number> = {};
-  for (const c of curves) {
-    hitsByCurve[c.id] = [];
-    trialsByCurve[c.id] = 0;
-  }
-  if (prepared.length === 0 || seeds.length === 0 || generators.length === 0) {
-    return { shardId: req.shardId, hitsByCurve, trialsByCurve };
-  }
-
-  const smoothFilters: NoiseFilterId[] = ['ma3', 'ma5', 'ma7', 'ma9', 'ema08', 'ema09', 'cumsum'];
-  const smoothBlocks = Math.min(3, maxBlocks);
-  const sRe = fftArbitraryOffset ? new Float64Array(maxFftLen) : new Float64Array(0);
-  const sIm = fftArbitraryOffset ? new Float64Array(maxFftLen) : new Float64Array(0);
-  const winNorm = fftArbitraryOffset ? new Float64Array(maxStreamLen) : new Float64Array(0);
-
-  for (const gen of generators) {
-    for (const seed of seeds) {
-      // Generate the PRNG stream ONCE and reuse across all curves!
-      const stream = generateStream(gen, seed, maxStreamLen);
-
-      for (const pc of prepared) {
-        const n = pc.n;
-        if (fftArbitraryOffset) {
-          const L = pc.streamLen;
-          const nOff = L - n + 1;
-          // Sliding window norms
-          let s1 = 0;
-          let s2 = 0;
-          for (let i = 0; i < n; i++) { s1 += stream[i]; s2 += stream[i] * stream[i]; }
-          winNorm[0] = Math.sqrt(Math.max(s2 - (s1 * s1) / n, 0));
-          for (let off = 1; off < nOff; off++) {
-            const oldV = stream[off - 1];
-            const newV = stream[off + n - 1];
-            s1 += newV - oldV;
-            s2 += newV * newV - oldV * oldV;
-            winNorm[off] = Math.sqrt(Math.max(s2 - (s1 * s1) / n, 0));
-          }
-
-          const fl = pc.fftLen;
-          const subRe = sRe.subarray(0, fl);
-          const subIm = sIm.subarray(0, fl);
-          for (const tgt of pc.targets) {
-            if (!tgt.fftRe || !tgt.fftIm) continue;
-            pc.trials += nOff;
-            subRe.fill(0);
-            subIm.fill(0);
-            for (let i = 0; i < L; i++) subRe[i] = stream[i];
-            fftRadix2(subRe, subIm, false);
-            for (let i = 0; i < fl; i++) {
-              const a = subRe[i];
-              const b = subIm[i];
-              const cc = tgt.fftRe[i];
-              const dd = -tgt.fftIm[i];
-              subRe[i] = a * cc - b * dd;
-              subIm[i] = a * dd + b * cc;
-            }
-            fftRadix2(subRe, subIm, true);
-            let bestOff = 0;
-            let bestAbs = -1;
-            for (let off = 0; off < nOff; off++) {
-              const wn = winNorm[off];
-              if (wn < 1e-12) continue;
-              const r = subRe[off] / wn;
-              if (Math.abs(r) > bestAbs) {
-                bestAbs = Math.abs(r);
-                bestOff = off;
-              }
-            }
-            if (bestAbs >= pc.minKeepR) {
-              const exactR = pearsonWithUnit(tgt.unit, tgt.mask, stream, bestOff);
-              pushHit(pc.topHits, {
-                generator: gen,
-                seed,
-                offset: bestOff,
-                filter: 'raw',
-                residualKind: tgt.kind,
-                r: exactR,
-                sign: exactR >= 0 ? 1 : -1,
-              }, pc.minKeepR);
-            }
-          }
-        } else {
-          for (let b = 0; b < maxBlocks; b++) {
-            const off = b * n;
-            if (off + n > pc.streamLen) break;
-            for (const tgt of pc.targets) {
-              pc.trials++;
-              const r = pearsonWithUnit(tgt.unit, tgt.mask, stream, off);
-              if (Math.abs(r) >= pc.minKeepR) {
-                pushHit(pc.topHits, {
-                  generator: gen,
-                  seed,
-                  offset: off,
-                  filter: 'raw',
-                  residualKind: tgt.kind,
-                  r,
-                  sign: r >= 0 ? 1 : -1,
-                }, pc.minKeepR);
-              }
-            }
-          }
-        }
-
-        if (pc.scanSmoothed && pc.expUnit) {
-          for (let b = 0; b < smoothBlocks; b++) {
-            const off = b * n;
-            if (off + n > pc.streamLen) break;
-            const slice = stream.subarray(off, off + n);
-            for (const filt of smoothFilters) {
-              const filtered = applyNoiseFilter(slice, filt);
-              pc.trials++;
-              const r = pearsonWithUnit(pc.expUnit, pc.mask, filtered, 0);
-              if (Math.abs(r) >= pc.minKeepR) {
-                pushHit(pc.topHits, {
-                  generator: gen,
-                  seed,
-                  offset: off,
-                  filter: filt,
-                  residualKind: 'exp',
-                  r,
-                  sign: r >= 0 ? 1 : -1,
-                }, pc.minKeepR);
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  for (const pc of prepared) {
-    hitsByCurve[pc.id] = pc.topHits;
-    trialsByCurve[pc.id] = pc.trials;
-  }
-  return { shardId: req.shardId, hitsByCurve, trialsByCurve };
-}
-
-// Web Worker message hook (only active inside a real Worker global scope)
-if (typeof self !== 'undefined' && typeof (self as unknown as DedicatedWorkerGlobalScope).postMessage === 'function' && typeof window === 'undefined') {
+// Web Worker message hook (active only inside a real Worker global scope)
+if (
+  typeof self !== 'undefined' &&
+  typeof (self as unknown as DedicatedWorkerGlobalScope).postMessage === 'function' &&
+  typeof window === 'undefined'
+) {
   const ctx = self as unknown as DedicatedWorkerGlobalScope;
-  ctx.onmessage = (ev: MessageEvent<WorkerShardRequest>) => {
-    const result = runShardBatch(ev.data);
-    ctx.postMessage(result);
+  ctx.onmessage = (ev: MessageEvent<WorkerRequest>) => {
+    const msg = ev.data;
+    if (msg.type === 'verify') {
+      const verification = verifyHitWithControls(
+        msg.y,
+        msg.mask,
+        msg.hit,
+        msg.fit,
+        msg.trialsEvaluated,
+        msg.controlCount
+      );
+      const resp: WorkerVerifyResponse = {
+        type: 'verify',
+        jobId: msg.jobId,
+        verification,
+      };
+      ctx.postMessage(resp);
+      return;
+    }
+    ctx.postMessage(runShardBatch(msg));
   };
 }

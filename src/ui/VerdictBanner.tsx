@@ -120,15 +120,23 @@ export function VerdictBanner({
         </dl>
       </div>
 
-      {report.extraction.rasterOnlyPages.length > 0 && (
-        <div
-          data-testid="raster-warning"
-          className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
-        >
-          <span className="font-semibold">{t.rasterWarningTitle}: </span>
-          {t.rasterWarningBody(report.extraction.rasterOnlyPages)}
-        </div>
-      )}
+      {(report.extraction.rasterOnlyPages.length > 0 ||
+        report.extraction.rasterImagePages.length > 0) && (() => {
+        const rasterOnly = report.extraction.rasterOnlyPages;
+        const mixed = report.extraction.rasterImagePages
+          .map((r) => r.page)
+          .filter((p) => !rasterOnly.includes(p));
+        return (
+          <div
+            data-testid="raster-warning"
+            className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900 space-y-1"
+          >
+            <span className="font-semibold">{t.rasterWarningTitle}: </span>
+            {rasterOnly.length > 0 && <span>{t.rasterWarningBody(rasterOnly)} </span>}
+            {mixed.length > 0 && <span>{t.mixedRasterWarningBody(mixed)}</span>}
+          </div>
+        );
+      })()}
     </section>
   );
 }

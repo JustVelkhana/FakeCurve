@@ -235,6 +235,19 @@ function lag1Autocorr(arr: Float64Array): number {
 
 export function computeDetrendResiduals(y: Float64Array, mask: Uint8Array): DetrendBundle {
   const n = y.length;
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(y[i])) {
+      return {
+        sgResidual: new Float64Array(n),
+        expResidual: new Float64Array(n),
+        diff1Residual: new Float64Array(n),
+        ac1: 0,
+        sgStd: 0,
+        expStd: 0,
+        isDegenerate: true,
+      };
+    }
+  }
   const rawWin = Math.round(n / 4);
   const win = Math.min(25, Math.max(9, rawWin % 2 === 1 ? rawWin : rawWin + 1));
 
@@ -254,8 +267,11 @@ export function computeDetrendResiduals(y: Float64Array, mask: Uint8Array): Detr
   const expStd = stdMasked(expResidual, mask);
   const yStd = stdMasked(y, mask);
 
-  // Guard against flat, linear, or pure noiseless analytic curves (SNR > 10^5)
+  // Guard against flat, linear, non-finite, or pure noiseless analytic curves (SNR > 10^5)
   const isDegenerate =
+    !Number.isFinite(yStd) ||
+    !Number.isFinite(sgStd) ||
+    !Number.isFinite(expStd) ||
     yStd < 1e-9 ||
     sgStd / yStd < 1e-5 ||
     expStd / yStd < 1e-5;

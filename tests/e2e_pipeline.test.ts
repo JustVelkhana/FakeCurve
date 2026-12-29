@@ -3,6 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ALL_GENERATORS } from '../src/prng/index.ts';
 import { runForensicScan } from '../src/forensics/pipeline.ts';
+import { runSeedScanPool, verifyHitWithControlsPool } from '../src/worker/pool.ts';
+import { generateStream } from '../src/prng/index.ts';
+import { fitFormulaForHit } from '../src/forensics/formulaFitter.ts';
 
 const SYNTH_PDF = path.resolve('tests/fixtures/synthetic_paper.pdf');
 const REAL_SAGA_PDF = 'f:\\Workspace\\papers\\SAGA_ Charles_Ling.pdf';
@@ -67,6 +70,70 @@ describe('Full end-to-end forensic scan pipeline', () => {
       ac.signal
     );
     await expect(promise).rejects.toThrow(/cancel|abort/i);
+  });
+
+  it('Review Focus: Web Worker pool terminates workers and ignores stale messages on AbortSignal (scan & verify)', async () => {
+    const terminated: number[] = [];
+    let staleDeliver: (() => void) | null = null;
+    let idCounter = 0;
+
+    class MockWorker {
+      id = ++idCounter;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: ((err: { message: string }) => void) | null = null;
+      postMessage(_msg: unknown) {
+        staleDeliver = () => {
+          this.onmessage?.({ data: { shardId: 0, hitsByCurve: {}, trialsByCurve: {} } });
+        };
+      }
+      terminate() {
+        terminated.push(this.id);
+      }
+    }
+
+    const origWorker = globalThis.Worker;
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    try {
+      (globalThis as Record<string, unknown>).Worker = MockWorker;
+      (globalThis as Record<string, unknown>).window = {};
+
+      const ac = new AbortController();
+      const y = new Float64Array(60).fill(0.5);
+      const mask = new Uint8Array(60).fill(1);
+      const scanPromise = runSeedScanPool(
+        [{ id: 'c1', yNorm: y, presentMask: mask }],
+        Array.from({ length: 100 }, (_, i) => i),
+        ['mt19937_randn'],
+        { fftArbitraryOffset: false },
+        undefined,
+        ac.signal
+      );
+
+      ac.abort();
+      await expect(scanPromise).rejects.toThrow(/cancel|abort/i);
+      expect(terminated.length).toBeGreaterThan(0);
+      // Stale worker message after abort must not throw
+      expect(() => staleDeliver?.()).not.toThrow();
+
+      // Verify control-check worker offload also terminates cleanly on abort
+      const terminatedBefore = terminated.length;
+      const ac2 = new AbortController();
+      const z = generateStream('mt19937_randn', 43, 60);
+      const y2 = Float64Array.from(z, (v, t) => 0.2 + 0.5 * Math.exp(-t / 20) + 0.01 * v);
+      const hit = { generator: 'mt19937_randn' as const, seed: 43, offset: 0, filter: 'raw' as const, residualKind: 'exp' as const, r: 0.99, sign: 1 as const };
+      const fit = fitFormulaForHit(y2, mask, hit, 60);
+      const verPromise = verifyHitWithControlsPool(y2, mask, hit, fit, 1000, 500, ac2.signal);
+      ac2.abort();
+      await expect(verPromise).rejects.toThrow(/cancel|abort/i);
+      expect(terminated.length).toBeGreaterThan(terminatedBefore);
+    } finally {
+      (globalThis as Record<string, unknown>).Worker = origWorker;
+      if (origWindow === undefined) {
+        delete (globalThis as Record<string, unknown>).window;
+      } else {
+        (globalThis as Record<string, unknown>).window = origWindow;
+      }
+    }
   });
 
   it.skipIf(!fs.existsSync(REAL_SAGA_PDF))(

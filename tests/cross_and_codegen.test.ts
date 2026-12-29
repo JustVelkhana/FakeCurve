@@ -142,29 +142,48 @@ describe('Cross-curve reuse detector & minimal Python/Markdown generator', () =>
       },
     ];
 
-    const trickyName = '论文"测试"\\SAGA_ Charles_Ling (终稿).pdf';
+    const trickyName = 'C:\\users\\Name\\x00\\U1234\\N{SNOWMAN}\\论文"测试"\\SAGA_ Charles_Ling (终稿).pdf';
     const code = generateMinimalPythonCode(analyzed, trickyName);
     expect(code).toContain('np.random.seed(43)');
     expect(code).toContain('np.random.default_rng(7)');
     expect(code).toContain('random.Random(42)');
 
-    // Verify generated Python compiles cleanly with real python -m py_compile!
+    // Verify generated Python compiles cleanly with python3 (fallback to python on Windows)
     const tmpFile = path.join(os.tmpdir(), `fakecurve_test_${Date.now()}.py`);
     fs.writeFileSync(tmpFile, code, 'utf8');
     try {
-      execFileSync('python', ['-m', 'py_compile', tmpFile], { stdio: 'pipe' });
+      let compiled = false;
+      for (const pyBin of ['python3', 'python']) {
+        try {
+          execFileSync(pyBin, ['-m', 'py_compile', tmpFile], { stdio: 'pipe' });
+          compiled = true;
+          break;
+        } catch (err) {
+          const codeErr = (err as NodeJS.ErrnoException)?.code;
+          if (codeErr === 'ENOENT') continue;
+          throw err;
+        }
+      }
+      expect(compiled).toBe(true);
     } finally {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
     }
   });
 
-  it('Markdown report includes explicit Disclaimer / 免责声明 in both zh and en', () => {
+  it('Markdown report includes Disclaimer, escapes backtick/newline injection, and surfaces mixed rasterImagePages', () => {
     const report: FullScanReport = {
-      filename: 'test.pdf',
+      filename: 'bad`name\n# Forged Verdict.pdf',
       scannedAtIso: '2026-12-29T10:00:00.000Z',
       elapsedMs: 1234,
       options: { mode: 'fast', generators: ['mt19937_randn'], fftArbitraryOffset: false },
-      extraction: { numPages: 2, scannedPages: [1, 2], curves: [], rasterOnlyPages: [2], rasterImagePages: [{ page: 2, imageCount: 1 }], warnings: [] },
+      extraction: {
+        numPages: 3,
+        scannedPages: [1, 2, 3],
+        curves: [],
+        rasterOnlyPages: [],
+        rasterImagePages: [{ page: 3, imageCount: 2 }],
+        warnings: [],
+      },
       curves: [],
       reuseMatches: [],
       overallVerdict: 'no_hit',
@@ -174,7 +193,13 @@ describe('Cross-curve reuse detector & minimal Python/Markdown generator', () =>
     const en = generateMarkdownReport(report, 'en');
     expect(zh).toContain('免责声明');
     expect(en).toContain('Disclaimer');
-    expect(zh).toContain('2');
-    expect(en).toContain('2');
+    // Mixed vector+raster page 3 must be surfaced even when rasterOnlyPages is empty
+    expect(zh).toMatch(/位图.*3/);
+    expect(en).toMatch(/Raster.*3/i);
+    // Filename newline + backtick injection must NOT produce a standalone heading line
+    expect(zh).not.toMatch(/^# Forged Verdict/m);
+    expect(en).not.toMatch(/^# Forged Verdict/m);
+    expect(zh).toContain('``bad`name # Forged Verdict.pdf``');
+    expect(en).toContain('``bad`name # Forged Verdict.pdf``');
   });
 });

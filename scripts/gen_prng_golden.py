@@ -4,7 +4,7 @@ import os
 import random
 import numpy as np
 
-SEEDS = [0, 1, 7, 42, 43, 47, 51, 102, 553, 2026, 2027]
+SEEDS = [0, 1, 7, 23, 42, 43, 47, 51, 57, 77, 102, 553, 2026, 2027]
 N = 250
 
 out = {"seeds": SEEDS, "length": N, "generators": {}}

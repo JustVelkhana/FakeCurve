@@ -20,7 +20,7 @@ const golden: GoldenData = JSON.parse(
 
 describe('PRNG bit-exact parity with Python (NumPy + stdlib random)', () => {
   for (const gen of ALL_GENERATORS) {
-    it(`${gen} matches Python golden vectors to < 1e-14 across all 11 seeds`, () => {
+    it(`${gen} matches Python golden vectors to < 1e-14 across all ${golden.seeds.length} seeds`, () => {
       for (const seed of golden.seeds) {
         const expected = golden.generators[gen][String(seed)];
         const actual = generateStream(gen, seed, golden.length);
